@@ -764,19 +764,29 @@ bool Runner::run(const RuntimeParam& param)
     }
 
     bool task_post_failed = false;
-    MaaId tid = 0;
+    std::vector<MaaTaskId> task_ids;
+    task_ids.reserve(param.task.size());
     for (const auto& task : param.task) {
         const std::string pipeline_override = task.pipeline_override.dumps();
-        tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
+        const auto tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
         if (tid == MaaInvalidId) {
             LogError << "Failed to post task" << VAR(task.name) << VAR(task.entry);
             task_post_failed = true;
             break;
         }
+        task_ids.emplace_back(tid);
     }
 
-    if (!task_post_failed) {
-        MaaTaskerWait(tasker_handle, tid);
+    bool task_cancelled = false;
+    if (!task_post_failed && !task_ids.empty()) {
+        MaaTaskerWait(tasker_handle, task_ids.back());
+        for (size_t i = 0; i < task_ids.size(); ++i) {
+            if (MaaTaskerStatus(tasker_handle, task_ids[i]) == MaaStatus_Cancelled) {
+                const auto& task = param.task[i];
+                LogError << "Task cancelled" << VAR(task.name) << VAR(task.entry);
+                task_cancelled = true;
+            }
+        }
     }
 
     for (auto* agent : agents) {
@@ -784,7 +794,7 @@ bool Runner::run(const RuntimeParam& param)
         MaaAgentClientDestroy(agent);
     }
 
-    return !task_post_failed;
+    return !task_post_failed && !task_cancelled;
 }
 
 bool Runner::run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks)
