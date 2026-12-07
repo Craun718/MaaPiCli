@@ -127,10 +127,14 @@ CLI 可组合以下 Linux 截图和输入方式：
 | 能力 | 配置值 | 说明 |
 |------|--------|------|
 | 截图 | `Wlr` | 需要 Wayland socket 与合成器的 `wlr-screencopy-unstable-v1` 支持 |
+| 截图 | `ExtImage` | 需要 Wayland socket 与合成器的 `ext-image-copy-capture-v1` 支持 |
 | 截图 | `PipeWire` | `pipewire_source: Gamescope` 自动发现 gamescope 节点；`Portal` 通过 xdg-desktop-portal 打开 ScreenCast 流 |
+| 截图 | `Weston` | 需要 Weston 暴露 `weston_capture_v1` 并授权截图客户端 |
 | 输入 | `Wlr` | 需要 wlroots 虚拟键盘和虚拟指针协议，会提示输入 Wayland socket |
 | 输入 | `UInput` | 需要访问 `/dev/uinput`，会提示输入绝对坐标范围的宽度和高度 |
 | 输入 | `Libei` | 需要 EIS socket，会提示输入其路径；文本输入需要系统 libei 支持文本输入 |
+
+`Wlr`、`ExtImage` 截图和 `Wlr` 输入共用 `wlr_socket_path`。项目可在 `controller.linux` 中提供默认路径，用户配置里的路径优先。Weston 截图单独选择并保存 `weston_socket_path`，可与 Wlr 输入搭配使用。省略截图方式时默认使用 `Wlr`。
 
 `controller.linux.use_win32_vk_code` 可把 Win32 Virtual-Key 键码转换为 Linux evdev 键码。Linux 运行环境仍需按 MaaFramework 文档准备 Wayland、PipeWire、Portal、libei 或 uinput 相关权限和服务。
 

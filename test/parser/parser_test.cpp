@@ -608,6 +608,19 @@ int main()
             "display_expand should parse");
     }
 
+    if (linux_interface_json) {
+        auto& linux_config = (*linux_interface_json)["controller"][0]["linux"];
+        linux_config["wlr_socket_path"] = "wayland-project";
+        for (const auto* method : { "ExtImage", "Weston" }) {
+            linux_config["screencap"] = method;
+            const auto parsed = Parser::parse_interface(*linux_interface_json);
+            require(
+                parsed && parsed->controller.front().lnx.screencap == method
+                    && parsed->controller.front().lnx.wlr_socket_path == "wayland-project",
+                std::string(method) + " and the project Wayland socket should parse");
+        }
+    }
+
     auto invalid_pipewire_source_json = json::parse(
         R"json({
             "interface_version": 2,
@@ -806,6 +819,7 @@ int main()
             "task": [],
             "linux": {
                 "wlr_socket_path": "/run/user/1000/wayland-0",
+                "weston_socket_path": "/run/user/1000/wayland-weston",
                 "uinput_screen_width": 1280,
                 "uinput_screen_height": 720,
                 "eis_socket_path": "/run/user/1000/gamescope-0-ei"
@@ -822,6 +836,10 @@ int main()
 
         auto roundtrip = linux_config->to_json();
         require(roundtrip.contains("linux"), "Linux user configuration should serialize as linux");
+        require(
+            roundtrip.at("linux").at("weston_socket_path") == "/run/user/1000/wayland-weston"
+                && linux_config->lnx.wlr_socket_path != linux_config->lnx.weston_socket_path,
+            "Weston capture should preserve a socket separate from Wlr input");
         require(!roundtrip.contains("wlroots"), "Linux user configuration should not serialize the legacy key");
     }
 

@@ -75,8 +75,9 @@ struct InterfaceData
             std::string input;
             bool use_win32_vk_code = false;
             std::string pipewire_source = "Gamescope";
+            std::string wlr_socket_path;
 
-            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source);
+            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source, MEO_OPT wlr_socket_path);
         };
 
         struct CustomConfig
@@ -535,13 +536,19 @@ struct Configuration
     struct LinuxConfig
     {
         std::string wlr_socket_path;
+        std::string weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;
 
         bool operator==(const LinuxConfig&) const = default;
 
-        MEO_JSONIZATION(MEO_OPT wlr_socket_path, MEO_OPT uinput_screen_width, MEO_OPT uinput_screen_height, MEO_OPT eis_socket_path);
+        MEO_JSONIZATION(
+            MEO_OPT wlr_socket_path,
+            MEO_OPT weston_socket_path,
+            MEO_OPT uinput_screen_width,
+            MEO_OPT uinput_screen_height,
+            MEO_OPT eis_socket_path);
     };
 
     struct Option
@@ -671,6 +678,7 @@ struct RuntimeParam
         MaaLinuxInputMethod input = MaaLinuxInputMethod_None;
         std::string pipewire_source = "Gamescope";
         std::string wlr_socket_path;
+        std::string weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;

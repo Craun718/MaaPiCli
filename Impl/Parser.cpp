@@ -252,8 +252,9 @@ bool validate_display_options(const InterfaceData::Controller& controller)
 
 bool validate_linux_options(const InterfaceData::Controller& controller)
 {
-    if (!controller.lnx.screencap.empty() && controller.lnx.screencap != "Wlr" && controller.lnx.screencap != "PipeWire") {
-        LogError << "Invalid Linux screencap method, expected Wlr or PipeWire" << VAR(controller.lnx.screencap);
+    const auto& screencap = controller.lnx.screencap;
+    if (!screencap.empty() && screencap != "Wlr" && screencap != "ExtImage" && screencap != "PipeWire" && screencap != "Weston") {
+        LogError << "Invalid Linux screencap method, expected Wlr, ExtImage, PipeWire, or Weston" << VAR(screencap);
         return false;
     }
 
