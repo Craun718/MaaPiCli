@@ -749,6 +749,14 @@ bool Interactor::select_controller()
     }
     const auto& controller = all_controllers[index];
 
+    if (controller.type == InterfaceData::Controller::Type::Win32) {
+        if (!select_win32_hwnd(controller.win32)) {
+            return false;
+        }
+        config_.configuration().controller = { controller.name, controller.type };
+        return true;
+    }
+
     if (controller.type == InterfaceData::Controller::Type::IOS && config_.configuration().controller.name != controller.name) {
         config_.configuration().ios = { };
     }
@@ -761,9 +769,6 @@ bool Interactor::select_controller()
         return select_adb();
     case InterfaceData::Controller::Type::IOS:
         return select_ios(controller.ios);
-    case InterfaceData::Controller::Type::Win32:
-        config_.configuration().controller.type = InterfaceData::Controller::Type::Win32;
-        return select_win32_hwnd(controller.win32);
     case InterfaceData::Controller::Type::MacOS:
         config_.configuration().controller.type = InterfaceData::Controller::Type::MacOS;
         return select_macos(controller.macos);
@@ -1116,14 +1121,12 @@ std::string Interactor::format_gamepad_config(const MAA_PROJECT_INTERFACE_NS::Co
 
 bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::Win32Config& win32_config)
 {
+#if !defined(_WIN32)
+    std::ignore = win32_config;
+    LogError << "Win32 controller is only supported on Windows";
+    return false;
+#else
     using namespace MAA_PROJECT_INTERFACE_NS;
-
-    auto list_handle = MaaToolkitDesktopWindowListCreate();
-    OnScopeLeave([&]() { MaaToolkitDesktopWindowListDestroy(list_handle); });
-
-    MaaToolkitDesktopWindowFindAll(list_handle);
-
-    size_t list_size = MaaToolkitDesktopWindowListSize(list_handle);
 
     auto class_regex = MAA_NS::regex_valid(MAA_NS::to_u16(win32_config.class_regex));
     auto window_regex = MAA_NS::regex_valid(MAA_NS::to_u16(win32_config.window_regex));
@@ -1131,6 +1134,14 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
         LogError << "regex is invalid" << VAR(win32_config.class_regex) << VAR(win32_config.window_regex);
         return false;
     }
+
+    auto list_handle = MaaToolkitDesktopWindowListCreate();
+    OnScopeLeave([&]() { MaaToolkitDesktopWindowListDestroy(list_handle); });
+    if (!MaaToolkitDesktopWindowFindAll(list_handle)) {
+        LogError << "Failed to enumerate Win32 windows";
+        return false;
+    }
+    const auto list_size = MaaToolkitDesktopWindowListSize(list_handle);
 
     std::vector<Configuration::Win32Config> matched_config;
     for (size_t i = 0; i < list_size; ++i) {
@@ -1147,9 +1158,9 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
     }
 
     if (matched_config.empty()) {
-        LogError << "Window Not Found" << VAR(win32_config.class_regex) << VAR(win32_config.window_regex);
-        mpause();
-        return false;
+        config_.configuration().win32 = { };
+        std::cout << "\nNo matching window. Starting without a window; the pipeline can bind one with BindTarget.\n\n";
+        return true;
     }
     size_t matched_size = matched_config.size();
     if (matched_size == 1) {
@@ -1173,6 +1184,7 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
     config_.configuration().win32 = matched_config.at(index);
 
     return true;
+#endif
 }
 
 bool Interactor::select_gamepad(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::GamepadConfig& gamepad_config)
@@ -2693,15 +2705,13 @@ bool Interactor::check_validity()
 
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::Win32
         && config_.configuration().win32.hwnd == nullptr) {
-        auto& name = config_.configuration().controller.name;
-        auto controller_iter = std::ranges::find(config_.interface_data().controller, name, std::mem_fn(&InterfaceData::Controller::name));
-
-        if (controller_iter == config_.interface_data().controller.end()) {
-            LogError << "Contorller not found" << VAR(name);
+        const auto* controller = find_current_controller();
+        if (!controller) {
+            LogError << "Controller not found" << VAR(config_.configuration().controller.name);
             return false;
         }
 
-        return select_win32_hwnd(controller_iter->win32);
+        return select_win32_hwnd(controller->win32);
     }
 
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::MacOS) {

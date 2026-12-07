@@ -138,6 +138,26 @@ CLI 可组合以下 Linux 截图和输入方式：
 
 `controller.linux.use_win32_vk_code` 可把 Win32 Virtual-Key 键码转换为 Linux evdev 键码。Linux 运行环境仍需按 MaaFramework 文档准备 Wayland、PipeWire、Portal、libei 或 uinput 相关权限和服务。
 
+## Win32 冷启动
+
+窗口枚举成功但没有匹配项时，MaaPiCli 会以空窗口句柄连接。Pipeline 可以先用 `StartApp` 启动应用，再用 `BindTarget` 绑定窗口。绑定前请使用 `DirectHit` 节点，并关闭画面静止等待。已有匹配窗口时仍按原有方式选窗。
+
+```json
+{
+  "Launch": {
+    "recognition": "DirectHit",
+    "action": "StartApp",
+    "package": "C:\\Games\\Example.exe",
+    "next": ["BindWindow"]
+  },
+  "BindWindow": {
+    "recognition": "DirectHit",
+    "action": "BindTarget",
+    "win32": { "window_regex": "^Example Game$" }
+  }
+}
+```
+
 ## macOS 控制器
 
 macOS 控制器会在所选 `pretask` 执行完成后，确认已保存的 `macos.window_id` 仍在当前窗口列表中，再用它恢复连接；每个 pretask 在本次运行中只执行一次。`macos.title` 可以为空：隐藏标题栏的窗口也可能没有标题，`-d` 运行不会因此再次要求选择窗口。窗口 ID 缺失或已失效时，使用配置的标题正则重新选择；未配置正则时会提示输入，`^$` 可匹配空标题。重新选择后的 ID 会用于实际控制器并保存到配置。pretask 失败、取消或选择失败会停止本次运行，并保留原配置。
