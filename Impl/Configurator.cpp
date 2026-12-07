@@ -367,7 +367,9 @@ MaaLinuxScreencapMethod parse_linux_screencap_method(const std::string& method)
 {
     static const std::unordered_map<std::string, MaaLinuxScreencapMethod> mapping = {
         { "Wlr", MaaLinuxScreencapMethod_Wlr },
+        { "ExtImage", MaaLinuxScreencapMethod_ExtImage },
         { "PipeWire", MaaLinuxScreencapMethod_PipeWire },
+        { "Weston", MaaLinuxScreencapMethod_Weston },
     };
 
     if (auto it = mapping.find(method); it != mapping.end()) {
@@ -1894,12 +1896,24 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
             lnx.input = MaaLinuxInputMethod_Wlr;
         }
 
-        lnx.wlr_socket_path = config_.lnx.wlr_socket_path;
+        lnx.wlr_socket_path = config_.lnx.wlr_socket_path.empty() ? controller.lnx.wlr_socket_path : config_.lnx.wlr_socket_path;
+        lnx.weston_socket_path = config_.lnx.weston_socket_path;
         lnx.uinput_screen_width = config_.lnx.uinput_screen_width;
         lnx.uinput_screen_height = config_.lnx.uinput_screen_height;
         lnx.eis_socket_path = config_.lnx.eis_socket_path;
 
         runtime.controller_param = std::move(lnx);
+    } break;
+
+    case InterfaceData::Controller::Type::Custom: {
+        std::error_code error;
+        auto resource_dir = std::filesystem::absolute(resource_dir_, error);
+        if (error || !controller.custom) {
+            LogError << "Failed to prepare custom controller configuration" << VAR(controller.name) << VAR(error.message());
+            return std::nullopt;
+        }
+        runtime.controller_param =
+            RuntimeParam::CustomParam { controller.name, std::move(resource_dir), controller.custom->library, controller.custom->config };
     } break;
 
     default: {

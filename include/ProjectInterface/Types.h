@@ -75,8 +75,17 @@ struct InterfaceData
             std::string input;
             bool use_win32_vk_code = false;
             std::string pipewire_source = "Gamescope";
+            std::string wlr_socket_path;
 
-            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source);
+            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source, MEO_OPT wlr_socket_path);
+        };
+
+        struct CustomConfig
+        {
+            std::string library;
+            json::object config;
+
+            MEO_JSONIZATION(library, MEO_OPT config);
         };
 
         enum class Type
@@ -89,6 +98,7 @@ struct InterfaceData
             PlayCover,
             Gamepad,
             Linux,
+            Custom,
         };
 
         std::string name;
@@ -117,6 +127,7 @@ struct InterfaceData
         PlayCoverConfig playcover;
         GamepadConfig gamepad;
         LinuxConfig lnx;
+        std::optional<CustomConfig> custom;
 
         MEO_JSONIZATION(
             name,
@@ -135,7 +146,8 @@ struct InterfaceData
             MEO_OPT macos,
             MEO_OPT playcover,
             MEO_OPT gamepad,
-            MEO_OPT MEO_KEY("linux") lnx);
+            MEO_OPT MEO_KEY("linux") lnx,
+            MEO_OPT custom);
     };
 
     struct Resource
@@ -524,13 +536,19 @@ struct Configuration
     struct LinuxConfig
     {
         std::string wlr_socket_path;
+        std::string weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;
 
         bool operator==(const LinuxConfig&) const = default;
 
-        MEO_JSONIZATION(MEO_OPT wlr_socket_path, MEO_OPT uinput_screen_width, MEO_OPT uinput_screen_height, MEO_OPT eis_socket_path);
+        MEO_JSONIZATION(
+            MEO_OPT wlr_socket_path,
+            MEO_OPT weston_socket_path,
+            MEO_OPT uinput_screen_width,
+            MEO_OPT uinput_screen_height,
+            MEO_OPT eis_socket_path);
     };
 
     struct Option
@@ -660,10 +678,19 @@ struct RuntimeParam
         MaaLinuxInputMethod input = MaaLinuxInputMethod_None;
         std::string pipewire_source = "Gamescope";
         std::string wlr_socket_path;
+        std::string weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;
         bool use_win32_vk_code = false;
+    };
+
+    struct CustomParam
+    {
+        std::string name;
+        std::filesystem::path resource_dir;
+        std::string library;
+        json::object config;
     };
 
     struct Task
@@ -690,7 +717,8 @@ struct RuntimeParam
         std::filesystem::path cwd;
     };
 
-    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam> controller_param;
+    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam, CustomParam>
+        controller_param;
     std::vector<std::filesystem::path> resource_path;
     size_t primary_resource_count = 0; // resource.path 加载数量，加载完成后、附加资源前校验 hash
     std::string resource_hash;

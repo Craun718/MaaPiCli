@@ -24,7 +24,7 @@ Windows 下使用 `MaaPiCli.exe`。程序以 MaaFramework 运行库所在目录�
 
 仓库根目录的 `maafw-version.txt` 锁定本版本 MaaPiCli 使用的 MaaFramework release tag。fork、历史 tag 或 release 包中都带有这个文件，可以直接确认应使用的 runtime 版本。
 
-从 MaaFramework v6.0.0 起，Agent 通信协议升级到版本 9；项目的 Agent 服务端也需要使用兼容协议 9 的 MaaFramework，才能与 MaaPiCli 连接。
+当前版本使用 MaaFramework v6.0.0 正式版 SDK 和运行库。MaaAgent 通信协议为 9，项目的 Agent 服务端也需要使用兼容协议 9 的 MaaFramework 才能连接。
 
 编译需要 CMake 3.28 或更新版本、支持 C++20 的编译器，以及 Boost（system、regex）和 OpenCV（core、imgproc、imgcodecs）的开发包。Linux 还需要安装 `libssl-dev` 或发行版等价的 OpenSSL 开发包。
 
@@ -101,6 +101,23 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 
 部署时请保留发行包中的 ONNX Runtime、WebGPU Dawn 及其他运行库。显式选择推理后端或设备的 CLI 配置目前尚未提供。
 
+## 原生自定义控制器
+
+项目可在主 `interface.json` 中声明随包分发的动态库。以下为 Windows 示例，其他平台应提供适合当前系统和架构的文件名。
+
+```json
+{
+  "name": "SerialDevice",
+  "type": "Custom",
+  "custom": {
+    "library": "controllers/device.dll",
+    "config": { "port": "COM3" }
+  }
+}
+```
+
+`custom.library` 相对于主 `interface.json` 所在目录，解析后的库必须位于该目录内。`custom.config` 由插件定义，省略时传入 `{}`。CLI 在实际运行任务时加载动态库，加载会以 CLI 的权限执行项目代码。
+
 ## Linux 控制器
 
 MaaPiCli 支持解析 ProjectInterface 的 `controller.linux` 配置，创建 `MaaLinuxControllerCreate` 控制器，并支持 `controller.display_expand` 截图缩放。
@@ -110,12 +127,38 @@ CLI 可组合以下 Linux 截图和输入方式：
 | 能力 | 配置值 | 说明 |
 |------|--------|------|
 | 截图 | `Wlr` | 需要 Wayland socket 与合成器的 `wlr-screencopy-unstable-v1` 支持 |
+| 截图 | `ExtImage` | 需要 Wayland socket 与合成器的 `ext-image-copy-capture-v1` 支持 |
 | 截图 | `PipeWire` | `pipewire_source: Gamescope` 自动发现 gamescope 节点；`Portal` 通过 xdg-desktop-portal 打开 ScreenCast 流 |
+| 截图 | `Weston` | 需要 Weston 暴露 `weston_capture_v1` 并授权截图客户端 |
 | 输入 | `Wlr` | 需要 wlroots 虚拟键盘和虚拟指针协议，会提示输入 Wayland socket |
 | 输入 | `UInput` | 需要访问 `/dev/uinput`，会提示输入绝对坐标范围的宽度和高度 |
 | 输入 | `Libei` | 需要 EIS socket，会提示输入其路径；文本输入需要系统 libei 支持文本输入 |
 
+`Wlr`、`ExtImage` 截图和通常的 `Wlr` 输入使用 `wlr_socket_path`。项目可在 `controller.linux` 中提供默认路径，用户配置里的路径优先。省略截图方式时默认使用 `Wlr`。
+
+Weston 截图选择并保存 `weston_socket_path`。MaaFramework v6.0.0 在该模式下通过同一个 Weston socket 连接所有 Wayland 协议。标准 Weston 环境请在 `controller.linux.input` 中显式选择 `UInput`，也可在有 EIS 服务时选择 `Libei`。
+
 `controller.linux.use_win32_vk_code` 可把 Win32 Virtual-Key 键码转换为 Linux evdev 键码。Linux 运行环境仍需按 MaaFramework 文档准备 Wayland、PipeWire、Portal、libei 或 uinput 相关权限和服务。
+
+## Win32 冷启动
+
+窗口枚举成功但没有匹配项时，MaaPiCli 会以空窗口句柄连接。Pipeline 可以先用 `StartApp` 启动应用，再用 `BindTarget` 绑定窗口。绑定前请使用 `DirectHit` 节点，并关闭画面静止等待。已有匹配窗口时仍按原有方式选窗。
+
+```json
+{
+  "Launch": {
+    "recognition": "DirectHit",
+    "action": "StartApp",
+    "package": "C:\\Games\\Example.exe",
+    "next": ["BindWindow"]
+  },
+  "BindWindow": {
+    "recognition": "DirectHit",
+    "action": "BindTarget",
+    "win32": { "window_regex": "^Example Game$" }
+  }
+}
+```
 
 ## macOS 控制器
 

@@ -52,10 +52,14 @@ static constexpr bool kLinuxSupported = true;
 static constexpr bool kLinuxSupported = false;
 #endif
 
-std::string normalize_linux_screencap_method(const std::string& method)
+bool linux_uses_wlr_socket(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::LinuxConfig& config)
 {
-    static const std::unordered_set<std::string> known_methods = { "Wlr", "PipeWire" };
-    return method.empty() || !known_methods.contains(method) ? "Wlr" : method;
+    // MaaFramework v6.0.0 uses the Weston socket for all Wayland protocols in Weston capture mode.
+    if (config.screencap == "Weston") {
+        return false;
+    }
+    return config.screencap.empty() || config.screencap == "Wlr" || config.screencap == "ExtImage" || config.input.empty()
+           || config.input == "Wlr";
 }
 
 std::string normalize_linux_input_method(const std::string& method)
@@ -431,6 +435,9 @@ void Interactor::print_config()
         if (!lnx.wlr_socket_path.empty()) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", lnx.wlr_socket_path));
         }
+        if (!lnx.weston_socket_path.empty()) {
+            std::cout << MAA_NS::utf8_to_crt(std::format("\t\tWeston: {}\n", lnx.weston_socket_path));
+        }
         if (lnx.uinput_screen_width != 0 || lnx.uinput_screen_height != 0) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\tUInput: {}x{}\n", lnx.uinput_screen_width, lnx.uinput_screen_height));
         }
@@ -441,6 +448,8 @@ void Interactor::print_config()
             std::cout << "\t\t(Linux is only available on Linux)\n";
         }
     } break;
+    case InterfaceData::Controller::Type::Custom:
+        break;
     default:
         LogError << "Unknown controller type" << VAR(config_.configuration().controller.type);
         break;
@@ -744,6 +753,14 @@ bool Interactor::select_controller()
     }
     const auto& controller = all_controllers[index];
 
+    if (controller.type == InterfaceData::Controller::Type::Win32) {
+        if (!select_win32_hwnd(controller.win32)) {
+            return false;
+        }
+        config_.configuration().controller = { controller.name, controller.type };
+        return true;
+    }
+
     if (controller.type == InterfaceData::Controller::Type::IOS && config_.configuration().controller.name != controller.name) {
         config_.configuration().ios = { };
     }
@@ -756,9 +773,6 @@ bool Interactor::select_controller()
         return select_adb();
     case InterfaceData::Controller::Type::IOS:
         return select_ios(controller.ios);
-    case InterfaceData::Controller::Type::Win32:
-        config_.configuration().controller.type = InterfaceData::Controller::Type::Win32;
-        return select_win32_hwnd(controller.win32);
     case InterfaceData::Controller::Type::MacOS:
         config_.configuration().controller.type = InterfaceData::Controller::Type::MacOS;
         return select_macos(controller.macos);
@@ -815,6 +829,8 @@ bool Interactor::select_controller()
         }
         config_.configuration().controller.type = InterfaceData::Controller::Type::Gamepad;
         return select_gamepad(controller.gamepad);
+    case InterfaceData::Controller::Type::Custom:
+        return true;
     default:
         LogError << "Unknown controller type" << VAR(controller.type);
         return false;
@@ -1109,14 +1125,12 @@ std::string Interactor::format_gamepad_config(const MAA_PROJECT_INTERFACE_NS::Co
 
 bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::Win32Config& win32_config)
 {
+#if !defined(_WIN32)
+    std::ignore = win32_config;
+    LogError << "Win32 controller is only supported on Windows";
+    return false;
+#else
     using namespace MAA_PROJECT_INTERFACE_NS;
-
-    auto list_handle = MaaToolkitDesktopWindowListCreate();
-    OnScopeLeave([&]() { MaaToolkitDesktopWindowListDestroy(list_handle); });
-
-    MaaToolkitDesktopWindowFindAll(list_handle);
-
-    size_t list_size = MaaToolkitDesktopWindowListSize(list_handle);
 
     auto class_regex = MAA_NS::regex_valid(MAA_NS::to_u16(win32_config.class_regex));
     auto window_regex = MAA_NS::regex_valid(MAA_NS::to_u16(win32_config.window_regex));
@@ -1124,6 +1138,14 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
         LogError << "regex is invalid" << VAR(win32_config.class_regex) << VAR(win32_config.window_regex);
         return false;
     }
+
+    auto list_handle = MaaToolkitDesktopWindowListCreate();
+    OnScopeLeave([&]() { MaaToolkitDesktopWindowListDestroy(list_handle); });
+    if (!MaaToolkitDesktopWindowFindAll(list_handle)) {
+        LogError << "Failed to enumerate Win32 windows";
+        return false;
+    }
+    const auto list_size = MaaToolkitDesktopWindowListSize(list_handle);
 
     std::vector<Configuration::Win32Config> matched_config;
     for (size_t i = 0; i < list_size; ++i) {
@@ -1140,9 +1162,9 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
     }
 
     if (matched_config.empty()) {
-        LogError << "Window Not Found" << VAR(win32_config.class_regex) << VAR(win32_config.window_regex);
-        mpause();
-        return false;
+        config_.configuration().win32 = { };
+        std::cout << "\nNo matching window. Starting without a window; the pipeline can bind one with BindTarget.\n\n";
+        return true;
     }
     size_t matched_size = matched_config.size();
     if (matched_size == 1) {
@@ -1166,6 +1188,7 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
     config_.configuration().win32 = matched_config.at(index);
 
     return true;
+#endif
 }
 
 bool Interactor::select_gamepad(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::GamepadConfig& gamepad_config)
@@ -1386,15 +1409,15 @@ bool Interactor::select_linux(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Con
 
     auto& lnx = config_.configuration().lnx;
 
-    const std::string screencap = normalize_linux_screencap_method(linux_config.screencap);
     const std::string input = normalize_linux_input_method(linux_config.input);
 
-    if (screencap == "Wlr" || input == "Wlr") {
-        if (lnx.wlr_socket_path.empty()) {
-            if (!select_wlroots()) {
-                return false;
-            }
-        }
+    if (linux_uses_wlr_socket(linux_config) && linux_config.wlr_socket_path.empty() && lnx.wlr_socket_path.empty()
+        && !select_wayland_socket(lnx.wlr_socket_path, "Wayland")) {
+        return false;
+    }
+
+    if (linux_config.screencap == "Weston" && lnx.weston_socket_path.empty() && !select_wayland_socket(lnx.weston_socket_path, "Weston")) {
+        return false;
     }
 
     if (input == "Libei") {
@@ -1466,9 +1489,9 @@ bool Interactor::input_uinput_width_height()
     return true;
 }
 
-bool Interactor::select_wlroots()
+bool Interactor::select_wayland_socket(std::string& path, std::string_view label)
 {
-    std::cout << "### Select Wayland Socket ###\n\n";
+    std::cout << std::format("### Select {} Socket ###\n\n", label);
 
     std::cout << "\t1. Auto detect\n";
     std::cout << "\t2. Manual input\n";
@@ -1482,16 +1505,16 @@ bool Interactor::select_wlroots()
 
     switch (*selected) {
     case 1:
-        return select_wlroots_auto_detect();
+        return select_wayland_socket_auto_detect(path, label);
 
     case 2:
-        return select_wlroots_manual_input();
+        return select_wayland_socket_manual_input(path, label);
     }
 
     return false;
 }
 
-bool Interactor::select_wlroots_auto_detect()
+bool Interactor::select_wayland_socket_auto_detect(std::string& path, std::string_view label)
 {
     std::cout << "Finding sockets...\n\n";
 
@@ -1503,7 +1526,7 @@ bool Interactor::select_wlroots_auto_detect()
     size_t size = MaaToolkitDesktopWindowListSize(list_handle);
     if (size == 0) {
         std::cout << "No sockets found!\n\n";
-        return select_wlroots();
+        return select_wayland_socket(path, label);
     }
 
     std::cout << "## Select Socket ##\n\n";
@@ -1513,9 +1536,9 @@ bool Interactor::select_wlroots_auto_detect()
 
         auto id = MaaToolkitDesktopWindowGetHandle(compositor);
         std::string name = MaaToolkitDesktopWindowGetWindowName(compositor);
-        std::string path = MaaToolkitDesktopWindowGetClassName(compositor);
+        std::string socket_path = MaaToolkitDesktopWindowGetClassName(compositor);
 
-        std::cout << MAA_NS::utf8_to_crt(std::format("\t{}. {}\n\t\t{}\n\t\t{}\n", i + 1, id, name, path));
+        std::cout << MAA_NS::utf8_to_crt(std::format("\t{}. {}\n\t\t{}\n\t\t{}\n", i + 1, id, name, socket_path));
     }
     std::cout << "\n";
 
@@ -1525,23 +1548,21 @@ bool Interactor::select_wlroots_auto_detect()
         return false;
     }
     const size_t index = static_cast<size_t>(*selected - 1);
-    auto& wlr_config = config_.configuration().lnx;
-
     auto compositor = MaaToolkitDesktopWindowListAt(list_handle, index);
 
-    wlr_config.wlr_socket_path = MaaToolkitDesktopWindowGetClassName(compositor);
+    path = MaaToolkitDesktopWindowGetClassName(compositor);
 
     return true;
 }
 
-bool Interactor::select_wlroots_manual_input()
+bool Interactor::select_wayland_socket_manual_input(std::string& path, std::string_view label)
 {
-    auto socket_path = read_line("Please input Wayland socket path: ");
+    auto socket_path = read_line(std::format("Please input {} socket path: ", label));
     if (!socket_path) {
         input_aborted_ = true;
         return false;
     }
-    config_.configuration().lnx.wlr_socket_path = *socket_path;
+    path = std::move(*socket_path);
     std::cout << "\n";
 
     return true;
@@ -2688,15 +2709,13 @@ bool Interactor::check_validity()
 
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::Win32
         && config_.configuration().win32.hwnd == nullptr) {
-        auto& name = config_.configuration().controller.name;
-        auto controller_iter = std::ranges::find(config_.interface_data().controller, name, std::mem_fn(&InterfaceData::Controller::name));
-
-        if (controller_iter == config_.interface_data().controller.end()) {
-            LogError << "Contorller not found" << VAR(name);
+        const auto* controller = find_current_controller();
+        if (!controller) {
+            LogError << "Controller not found" << VAR(config_.configuration().controller.name);
             return false;
         }
 
-        return select_win32_hwnd(controller_iter->win32);
+        return select_win32_hwnd(controller->win32);
     }
 
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::MacOS) {
@@ -2720,21 +2739,23 @@ bool Interactor::check_validity()
 
         const auto& lnx = config_.configuration().lnx;
         const auto& controller_lnx = controller->lnx;
-        const std::string screencap = normalize_linux_screencap_method(controller_lnx.screencap);
         const std::string input = normalize_linux_input_method(controller_lnx.input);
-        const bool needs_wlr_socket = lnx.wlr_socket_path.empty() && (screencap == "Wlr" || input == "Wlr");
+        const bool needs_wlr_socket =
+            linux_uses_wlr_socket(controller_lnx) && controller_lnx.wlr_socket_path.empty() && lnx.wlr_socket_path.empty();
+        const bool needs_weston_socket = controller_lnx.screencap == "Weston" && lnx.weston_socket_path.empty();
         const bool needs_eis_socket = lnx.eis_socket_path.empty() && input == "Libei";
         const bool needs_uinput_dimensions = input == "UInput" && (lnx.uinput_screen_width <= 0 || lnx.uinput_screen_height <= 0);
-        if (needs_wlr_socket || needs_eis_socket || needs_uinput_dimensions) {
+        if (needs_wlr_socket || needs_weston_socket || needs_eis_socket || needs_uinput_dimensions) {
             if (!select_linux(controller_lnx)) {
                 return false;
             }
 
             const bool wlr_socket_missing = needs_wlr_socket && lnx.wlr_socket_path.empty();
+            const bool weston_socket_missing = needs_weston_socket && lnx.weston_socket_path.empty();
             const bool eis_socket_missing = needs_eis_socket && lnx.eis_socket_path.empty();
             const bool uinput_dimensions_missing =
                 needs_uinput_dimensions && (lnx.uinput_screen_width <= 0 || lnx.uinput_screen_height <= 0);
-            if (wlr_socket_missing || eis_socket_missing || uinput_dimensions_missing) {
+            if (wlr_socket_missing || weston_socket_missing || eis_socket_missing || uinput_dimensions_missing) {
                 LogError << "Required Linux controller value is missing";
                 return false;
             }
