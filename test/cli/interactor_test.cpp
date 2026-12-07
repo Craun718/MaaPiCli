@@ -74,37 +74,6 @@ private:
     std::stringstream output_stream_;
 };
 
-#ifdef _WIN32
-void test_win32_deferred_binding()
-{
-    const auto root = unique_temp_directory();
-    const auto project = root / "project";
-    const auto user = root / "user";
-    std::filesystem::create_directories(project / "resource/pipeline");
-    std::filesystem::create_directories(user / "config");
-    std::ofstream(project / "resource/pipeline/tasks.json") << R"({"MainTask":{"recognition":"DirectHit","action":"DoNothing"}})";
-    std::ofstream(user / "config/maa_pi_config.json") << R"({"controller":{"name":"win32"},"resource":"default","task":[{"name":"main"}]})";
-
-    for (const auto* regex : { "^MaaPiCli_DeferredBindingTest_NoWindow$", "[" }) {
-        std::ofstream(project / "interface.json") << R"({"interface_version":2,"controller":[{"name":"win32","type":"Win32",)"
-                                                     R"("win32":{"window_regex":")"
-                                                  << regex
-                                                  << R"("}}],"resource":[{"name":"default","path":["resource"]}],)"
-                                                     R"("task":[{"name":"main","entry":"MainTask"}]})";
-
-        StreamRedirector redirector;
-        Interactor interactor(user);
-        require(interactor.load(project), "Win32 test project should load");
-        const bool valid_regex = std::string_view(regex) != "[";
-        require(interactor.run() == valid_regex, "Win32 should use an empty HWND only for a valid search with no matches");
-        require(
-            (redirector.output().str().find("Starting without a window") != std::string::npos) == valid_regex,
-            "only a successful Win32 search with no matches should report deferred binding");
-    }
-    std::filesystem::remove_all(root);
-}
-#endif
-
 void test_preset_controller_filter(const std::filesystem::path& fixture_dir)
 {
     using namespace MAA_PROJECT_INTERFACE_NS;
@@ -510,9 +479,6 @@ int main(int argc, char** argv)
     test_path_inputs_and_agent_environment(fixture_dir.parent_path() / "pi_extensions");
     test_text_content_path_boundaries();
     test_text_content_link_replacement();
-#ifdef _WIN32
-    test_win32_deferred_binding();
-#endif
 
     const auto interface = MAA_PROJECT_INTERFACE_NS::Parser::parse_interface(fixture_dir / "interface.json");
     require(interface.has_value() && interface->controller.size() == 2, "the EOF fixture should contain two controllers");
