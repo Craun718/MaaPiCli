@@ -5,8 +5,11 @@
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <system_error>
 #include <utility>
+
+#ifdef _WIN32
+#include <system_error>
+#endif
 
 #ifndef _WIN32
 #include <cerrno>
@@ -485,12 +488,7 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
         { "use_win32_vk_code", raw.use_win32_vk_code },
     };
 
-    if (raw.screencap == MaaLinuxScreencapMethod_Weston) {
-        obj["weston_socket_path"] = raw.weston_socket_path;
-    }
-    else if (
-        raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
-        || raw.input == MaaLinuxInputMethod_Wlr) {
+    if (raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.input == MaaLinuxInputMethod_Wlr) {
         obj["wlr_socket_path"] = raw.wlr_socket_path;
     }
 
@@ -549,40 +547,6 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
     }
 
     return obj.dumps();
-}
-
-static MaaController* create_custom_controller(const RuntimeParam::CustomParam& param)
-{
-    const auto relative = MaaNS::path(param.library);
-    if (relative.empty() || relative.has_root_name() || relative.has_root_path() || param.library.find('\0') != std::string::npos) {
-        LogError << "Expected a project-relative custom controller library" << VAR(param.name) << VAR(param.library);
-        return nullptr;
-    }
-
-    std::error_code error;
-    const auto root = std::filesystem::canonical(param.resource_dir, error);
-    if (error) {
-        LogError << "Failed to resolve custom controller project directory" << VAR(param.name) << VAR(param.library)
-                 << VAR(error.message());
-        return nullptr;
-    }
-    const auto library = std::filesystem::canonical(root / relative, error);
-    if (error || !std::filesystem::is_regular_file(library, error)) {
-        LogError << "Custom controller library could not be resolved" << VAR(param.name) << VAR(param.library);
-        return nullptr;
-    }
-    if (std::mismatch(root.begin(), root.end(), library.begin(), library.end()).first != root.end()) {
-        LogError << "Custom controller library resolves outside the project directory" << VAR(param.name) << VAR(param.library);
-        return nullptr;
-    }
-
-    const auto path = MaaNS::path_to_utf8_string(library);
-    const auto config = param.config.dumps();
-    auto* controller = MaaCustomControllerCreateFromLibrary(path.c_str(), config.c_str());
-    if (!controller) {
-        LogError << "Failed to create custom controller" << VAR(param.name) << VAR(path);
-    }
-    return controller;
 }
 
 bool Runner::run(const RuntimeParam& param)
@@ -650,12 +614,6 @@ bool Runner::run(const RuntimeParam& param)
         LogError << "Linux controller is only supported on Linux";
         return false;
 #endif
-    }
-    else if (const auto* p_custom_param = std::get_if<RuntimeParam::CustomParam>(&param.controller_param)) {
-        controller_handle = create_custom_controller(*p_custom_param);
-        if (!controller_handle) {
-            return false;
-        }
     }
     else {
         LogError << "Unknown controller type";
@@ -806,29 +764,19 @@ bool Runner::run(const RuntimeParam& param)
     }
 
     bool task_post_failed = false;
-    std::vector<MaaTaskId> task_ids;
-    task_ids.reserve(param.task.size());
+    MaaId tid = 0;
     for (const auto& task : param.task) {
         const std::string pipeline_override = task.pipeline_override.dumps();
-        const auto tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
+        tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
         if (tid == MaaInvalidId) {
             LogError << "Failed to post task" << VAR(task.name) << VAR(task.entry);
             task_post_failed = true;
             break;
         }
-        task_ids.emplace_back(tid);
     }
 
-    bool task_cancelled = false;
-    if (!task_post_failed && !task_ids.empty()) {
-        MaaTaskerWait(tasker_handle, task_ids.back());
-        for (size_t i = 0; i < task_ids.size(); ++i) {
-            if (MaaTaskerStatus(tasker_handle, task_ids[i]) == MaaStatus_Cancelled) {
-                const auto& task = param.task[i];
-                LogError << "Task cancelled" << VAR(task.name) << VAR(task.entry);
-                task_cancelled = true;
-            }
-        }
+    if (!task_post_failed) {
+        MaaTaskerWait(tasker_handle, tid);
     }
 
     for (auto* agent : agents) {
@@ -836,7 +784,7 @@ bool Runner::run(const RuntimeParam& param)
         MaaAgentClientDestroy(agent);
     }
 
-    return !task_post_failed && !task_cancelled;
+    return !task_post_failed;
 }
 
 bool Runner::run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks)

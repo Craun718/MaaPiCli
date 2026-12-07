@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string_view>
-
 #include "ProjectInterface/Configurator.h"
 
 class Interactor
@@ -45,9 +43,9 @@ private:
     bool select_playcover(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::PlayCoverConfig& playcover_config);
     bool select_gamepad(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::GamepadConfig& gamepad_config);
     bool select_linux(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::LinuxConfig& linux_config);
-    bool select_wayland_socket(std::string& path, std::string_view label);
-    bool select_wayland_socket_auto_detect(std::string& path, std::string_view label);
-    bool select_wayland_socket_manual_input(std::string& path, std::string_view label);
+    bool select_wlroots();
+    bool select_wlroots_auto_detect();
+    bool select_wlroots_manual_input();
     bool input_uinput_width_height();
 
     bool select_resource();

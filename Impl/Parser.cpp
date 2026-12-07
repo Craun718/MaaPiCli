@@ -252,9 +252,8 @@ bool validate_display_options(const InterfaceData::Controller& controller)
 
 bool validate_linux_options(const InterfaceData::Controller& controller)
 {
-    const auto& screencap = controller.lnx.screencap;
-    if (!screencap.empty() && screencap != "Wlr" && screencap != "ExtImage" && screencap != "PipeWire" && screencap != "Weston") {
-        LogError << "Invalid Linux screencap method, expected Wlr, ExtImage, PipeWire, or Weston" << VAR(screencap);
+    if (!controller.lnx.screencap.empty() && controller.lnx.screencap != "Wlr" && controller.lnx.screencap != "PipeWire") {
+        LogError << "Invalid Linux screencap method, expected Wlr or PipeWire" << VAR(controller.lnx.screencap);
         return false;
     }
 
@@ -397,11 +396,6 @@ bool validate_interface(const InterfaceData& data)
             return false;
         }
         if (ctrl.type == InterfaceData::Controller::Type::Linux && !validate_linux_options(ctrl)) {
-            return false;
-        }
-        if (ctrl.type == InterfaceData::Controller::Type::Custom
-            && (!ctrl.custom || ctrl.custom->library.empty() || ctrl.custom->library.find('\0') != std::string::npos)) {
-            LogError << "Custom controller requires a library path" << VAR(ctrl.name);
             return false;
         }
     }
