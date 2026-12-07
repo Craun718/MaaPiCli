@@ -441,6 +441,8 @@ void Interactor::print_config()
             std::cout << "\t\t(Linux is only available on Linux)\n";
         }
     } break;
+    case InterfaceData::Controller::Type::Custom:
+        break;
     default:
         LogError << "Unknown controller type" << VAR(config_.configuration().controller.type);
         break;
@@ -815,6 +817,8 @@ bool Interactor::select_controller()
         }
         config_.configuration().controller.type = InterfaceData::Controller::Type::Gamepad;
         return select_gamepad(controller.gamepad);
+    case InterfaceData::Controller::Type::Custom:
+        return true;
     default:
         LogError << "Unknown controller type" << VAR(controller.type);
         return false;

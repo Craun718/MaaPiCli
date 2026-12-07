@@ -398,6 +398,11 @@ bool validate_interface(const InterfaceData& data)
         if (ctrl.type == InterfaceData::Controller::Type::Linux && !validate_linux_options(ctrl)) {
             return false;
         }
+        if (ctrl.type == InterfaceData::Controller::Type::Custom
+            && (!ctrl.custom || ctrl.custom->library.empty() || ctrl.custom->library.find('\0') != std::string::npos)) {
+            LogError << "Custom controller requires a library path" << VAR(ctrl.name);
+            return false;
+        }
     }
 
     LogInfo << "Interface Version:" << VAR(data.version);

@@ -5,11 +5,8 @@
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <utility>
-
-#ifdef _WIN32
 #include <system_error>
-#endif
+#include <utility>
 
 #ifndef _WIN32
 #include <cerrno>
@@ -549,6 +546,40 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
     return obj.dumps();
 }
 
+static MaaController* create_custom_controller(const RuntimeParam::CustomParam& param)
+{
+    const auto relative = MaaNS::path(param.library);
+    if (relative.empty() || relative.has_root_path() || param.library.find('\0') != std::string::npos) {
+        LogError << "Expected a project-relative custom controller library" << VAR(param.name) << VAR(param.library);
+        return nullptr;
+    }
+
+    std::error_code error;
+    const auto root = std::filesystem::canonical(param.resource_dir, error);
+    if (error) {
+        LogError << "Failed to resolve custom controller project directory" << VAR(param.name) << VAR(param.library)
+                 << VAR(error.message());
+        return nullptr;
+    }
+    const auto library = std::filesystem::canonical(root / relative, error);
+    if (error || !std::filesystem::is_regular_file(library, error)) {
+        LogError << "Custom controller library could not be resolved" << VAR(param.name) << VAR(param.library);
+        return nullptr;
+    }
+    if (std::mismatch(root.begin(), root.end(), library.begin(), library.end()).first != root.end()) {
+        LogError << "Custom controller library resolves outside the project directory" << VAR(param.name) << VAR(param.library);
+        return nullptr;
+    }
+
+    const auto path = MaaNS::path_to_utf8_string(library);
+    const auto config = param.config.dumps();
+    auto* controller = MaaCustomControllerCreateFromLibrary(path.c_str(), config.c_str());
+    if (!controller) {
+        LogError << "Failed to create custom controller" << VAR(param.name) << VAR(path);
+    }
+    return controller;
+}
+
 bool Runner::run(const RuntimeParam& param)
 {
     if (!run_pretasks(param.pretask)) {
@@ -614,6 +645,12 @@ bool Runner::run(const RuntimeParam& param)
         LogError << "Linux controller is only supported on Linux";
         return false;
 #endif
+    }
+    else if (const auto* p_custom_param = std::get_if<RuntimeParam::CustomParam>(&param.controller_param)) {
+        controller_handle = create_custom_controller(*p_custom_param);
+        if (!controller_handle) {
+            return false;
+        }
     }
     else {
         LogError << "Unknown controller type";

@@ -101,6 +101,23 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 
 部署时请保留发行包中的 ONNX Runtime、WebGPU Dawn 及其他运行库。显式选择推理后端或设备的 CLI 配置目前尚未提供。
 
+## 原生自定义控制器
+
+项目可在主 `interface.json` 中声明随包分发的动态库。以下为 Windows 示例，其他平台应提供适合当前系统和架构的文件名。
+
+```json
+{
+  "name": "SerialDevice",
+  "type": "Custom",
+  "custom": {
+    "library": "controllers/device.dll",
+    "config": { "port": "COM3" }
+  }
+}
+```
+
+`custom.library` 相对于主 `interface.json` 所在目录，解析后的库必须位于该目录内。`custom.config` 由插件定义，省略时传入 `{}`。CLI 在实际运行任务时加载动态库，加载会以 CLI 的权限执行项目代码。
+
 ## Linux 控制器
 
 MaaPiCli 支持解析 ProjectInterface 的 `controller.linux` 配置，创建 `MaaLinuxControllerCreate` 控制器，并支持 `controller.display_expand` 截图缩放。

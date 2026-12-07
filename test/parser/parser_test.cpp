@@ -58,6 +58,31 @@ int main()
 
     const std::filesystem::path fixture_dir = MAAPICLI_TEST_FIXTURE_DIR;
     {
+        auto manifest = json::parse(R"({
+            "interface_version": 2,
+            "controller": [{"name": "serial", "type": "Custom", "custom": {"library": "controllers/device.so"}}],
+            "resource": [{"name": "default", "path": ["resource"]}]
+        })");
+        auto& controller = (*manifest)["controller"][0];
+        const auto parsed = Parser::parse_interface(*manifest);
+        require(
+            parsed && parsed->controller.front().type == InterfaceData::Controller::Type::Custom && parsed->controller.front().custom
+                && parsed->controller.front().custom->config.empty(),
+            "Custom controller should default to an empty config object");
+
+        controller["custom"]["config"] = json::object { { "port", "COM3" } };
+        const auto configured = Parser::parse_interface(*manifest);
+        require(
+            configured && configured->controller.front().custom && configured->controller.front().custom->config.at("port") == "COM3",
+            "Custom controller config should preserve project-defined fields");
+
+        controller["custom"]["config"] = json::array { };
+        require(!Parser::parse_interface(*manifest), "Custom controller config should reject non-object values");
+        controller["custom"] = json::object { };
+        require(!Parser::parse_interface(*manifest), "Custom controller should require a library");
+    }
+
+    {
         // Configuration saves must preserve the difference between legacy defaults,
         // explicitly disabling all pretasks, and selecting named pretasks.
         const std::vector<std::optional<std::vector<std::string>>> selections {

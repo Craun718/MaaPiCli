@@ -1902,6 +1902,17 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         runtime.controller_param = std::move(lnx);
     } break;
 
+    case InterfaceData::Controller::Type::Custom: {
+        std::error_code error;
+        auto resource_dir = std::filesystem::absolute(resource_dir_, error);
+        if (error || !controller.custom) {
+            LogError << "Failed to prepare custom controller configuration" << VAR(controller.name) << VAR(error.message());
+            return std::nullopt;
+        }
+        runtime.controller_param =
+            RuntimeParam::CustomParam { controller.name, std::move(resource_dir), controller.custom->library, controller.custom->config };
+    } break;
+
     default: {
         LogError << "Unknown controller type" << VAR(controller.type);
         return std::nullopt;
