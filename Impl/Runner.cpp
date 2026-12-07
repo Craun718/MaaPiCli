@@ -554,7 +554,7 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
 static MaaController* create_custom_controller(const RuntimeParam::CustomParam& param)
 {
     const auto relative = MaaNS::path(param.library);
-    if (relative.empty() || relative.has_root_path() || param.library.find('\0') != std::string::npos) {
+    if (relative.empty() || relative.has_root_name() || relative.has_root_path() || param.library.find('\0') != std::string::npos) {
         LogError << "Expected a project-relative custom controller library" << VAR(param.name) << VAR(param.library);
         return nullptr;
     }
