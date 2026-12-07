@@ -54,6 +54,10 @@ static constexpr bool kLinuxSupported = false;
 
 bool linux_uses_wlr_socket(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::LinuxConfig& config)
 {
+    // MaaFramework v6.0.0 uses the Weston socket for all Wayland protocols in Weston capture mode.
+    if (config.screencap == "Weston") {
+        return false;
+    }
     return config.screencap.empty() || config.screencap == "Wlr" || config.screencap == "ExtImage" || config.input.empty()
            || config.input == "Wlr";
 }

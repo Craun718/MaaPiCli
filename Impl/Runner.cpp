@@ -485,13 +485,13 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
         { "use_win32_vk_code", raw.use_win32_vk_code },
     };
 
-    if (raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
-        || raw.input == MaaLinuxInputMethod_Wlr) {
-        obj["wlr_socket_path"] = raw.wlr_socket_path;
-    }
-
     if (raw.screencap == MaaLinuxScreencapMethod_Weston) {
         obj["weston_socket_path"] = raw.weston_socket_path;
+    }
+    else if (
+        raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
+        || raw.input == MaaLinuxInputMethod_Wlr) {
+        obj["wlr_socket_path"] = raw.wlr_socket_path;
     }
 
     if (raw.screencap == MaaLinuxScreencapMethod_PipeWire) {

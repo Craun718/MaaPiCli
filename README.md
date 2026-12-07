@@ -134,7 +134,9 @@ CLI 可组合以下 Linux 截图和输入方式：
 | 输入 | `UInput` | 需要访问 `/dev/uinput`，会提示输入绝对坐标范围的宽度和高度 |
 | 输入 | `Libei` | 需要 EIS socket，会提示输入其路径；文本输入需要系统 libei 支持文本输入 |
 
-`Wlr`、`ExtImage` 截图和 `Wlr` 输入共用 `wlr_socket_path`。项目可在 `controller.linux` 中提供默认路径，用户配置里的路径优先。Weston 截图单独选择并保存 `weston_socket_path`，可与 Wlr 输入搭配使用。省略截图方式时默认使用 `Wlr`。
+`Wlr`、`ExtImage` 截图和通常的 `Wlr` 输入使用 `wlr_socket_path`。项目可在 `controller.linux` 中提供默认路径，用户配置里的路径优先。省略截图方式时默认使用 `Wlr`。
+
+Weston 截图选择并保存 `weston_socket_path`。MaaFramework v6.0.0 在该模式下通过同一个 Weston socket 连接所有 Wayland 协议。标准 Weston 环境请在 `controller.linux.input` 中显式选择 `UInput`，也可在有 EIS 服务时选择 `Libei`。
 
 `controller.linux.use_win32_vk_code` 可把 Win32 Virtual-Key 键码转换为 Linux evdev 键码。Linux 运行环境仍需按 MaaFramework 文档准备 Wayland、PipeWire、Portal、libei 或 uinput 相关权限和服务。
 
