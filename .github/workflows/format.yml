@@ -16,14 +16,16 @@ concurrency:
 
 jobs:
     clang-format:
-        runs-on: macos-latest
+        runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
 
             - name: Install clang-format
               run: |
-                  brew install clang-format
-                  clang-format --version
+                  python3 -m venv "${RUNNER_TEMP}/clang-format-venv"
+                  "${RUNNER_TEMP}/clang-format-venv/bin/pip" install --no-cache-dir clang-format
+                  echo "${RUNNER_TEMP}/clang-format-venv/bin" >> "$GITHUB_PATH"
+                  "${RUNNER_TEMP}/clang-format-venv/bin/clang-format" --version
 
             - name: Format sources
               id: format
