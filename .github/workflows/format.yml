@@ -23,7 +23,7 @@ jobs:
             - name: Install clang-format
               run: |
                   python3 -m venv "${RUNNER_TEMP}/clang-format-venv"
-                  "${RUNNER_TEMP}/clang-format-venv/bin/pip" install --no-cache-dir clang-format
+                  "${RUNNER_TEMP}/clang-format-venv/bin/pip" install --no-cache-dir 'clang-format>=23,<24'
                   echo "${RUNNER_TEMP}/clang-format-venv/bin" >> "$GITHUB_PATH"
                   "${RUNNER_TEMP}/clang-format-venv/bin/clang-format" --version
 
