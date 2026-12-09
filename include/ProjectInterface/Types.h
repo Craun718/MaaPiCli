@@ -470,10 +470,11 @@ struct Configuration
         std::wstring window_name;
 
         bool bind_later = false;
+        bool child_session = false;
 
         bool operator==(const Win32Config&) const = default;
 
-        MEO_JSONIZATION(MEO_OPT bind_later);
+        MEO_JSONIZATION(MEO_OPT bind_later, MEO_OPT child_session);
     };
 
     struct MacOSConfig
@@ -488,15 +489,55 @@ struct Configuration
         MEO_JSONIZATION(MEO_OPT window_id, MEO_OPT title, MEO_OPT screencap, MEO_OPT input);
     };
 
+    struct HarmonyOSDevice
+    {
+        std::string hdc_path;
+        std::string serial;
+
+        bool operator==(const HarmonyOSDevice&) const = default;
+        MEO_JSONIZATION(hdc_path, serial);
+    };
+
     struct AdbConfig
     {
         std::string name;
         std::string adb_path;
         std::string address;
 
+        std::optional<HarmonyOSDevice> harmonyos;
+
         bool operator==(const AdbConfig&) const = default;
 
-        MEO_JSONIZATION(name, adb_path, address);
+        MEO_CHECKJSON(name, adb_path, address, MEO_OPT harmonyos);
+
+        json::value to_json() const
+        {
+            json::object result { { "name", name }, { "adb_path", adb_path }, { "address", address } };
+            if (harmonyos) {
+                result.emplace("harmonyos", *harmonyos);
+            }
+            return result;
+        }
+
+        bool from_json(const json::value& in, std::string& error_key)
+        {
+            if (!check_json(in, error_key)) {
+                return false;
+            }
+            name = in.at("name").as_string();
+            adb_path = in.at("adb_path").as_string();
+            address = in.at("address").as_string();
+            const auto* device = in.find_value("harmonyos");
+            // Read null explicitly so meojson does not try to convert it to a device object.
+            harmonyos = device && !device->is_null() ? std::optional(device->as<HarmonyOSDevice>()) : std::nullopt;
+            return true;
+        }
+
+        bool from_json(const json::value& in)
+        {
+            std::string error_key;
+            return from_json(in, error_key);
+        }
     };
 
     struct IOSConfig
@@ -630,6 +671,7 @@ struct RuntimeParam
         MaaAdbInputMethod input = MaaAdbInputMethod_None;
         std::string config;
         std::string agent_path;
+        std::optional<Configuration::HarmonyOSDevice> harmonyos; // Use HDC instead of ADB when set.
     };
 
     struct CustomParam
@@ -652,6 +694,7 @@ struct RuntimeParam
         MaaWin32ScreencapMethod screencap = MaaWin32ScreencapMethod_None;
         MaaWin32InputMethod mouse = MaaWin32InputMethod_None;
         MaaWin32InputMethod keyboard = MaaWin32InputMethod_None;
+        bool child_session = false; // Use the RDP Provider instead of hwnd and the host Win32 methods.
     };
 
     struct MacOSParam
