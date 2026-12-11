@@ -409,6 +409,70 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
     std::filesystem::remove_all(root);
 }
 
+void test_macos_input_methods()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    const auto root = unique_temp_directory();
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "interface.json") << R"({
+        "interface_version": 2,
+        "controller": [
+            {"name":"native-ios","type":"MacOS","macos":{"input":"Gesture"}},
+            {"name":"background","type":"MacOS","macos":{"input":"PostToPid"}},
+            {"name":"foreground","type":"MacOS","macos":{"input":"GlobalEvent"}},
+            {"name":"default-input","type":"MacOS"}
+        ],
+        "resource": [{"name":"default","path":["resource"]}],
+        "task": [{"name":"run","entry":"Run"}]
+    })";
+    Configurator configurator;
+    require(configurator.load(root, root / "user"), "macOS input methods should load from interface.json");
+    auto& config = configurator.configuration();
+    config.controller.type = InterfaceData::Controller::Type::MacOS;
+    config.resource = "default";
+    config.task.emplace_back().name = "run";
+
+    struct InputCase
+    {
+        const char* controller;
+        const char* local;
+        MaaMacOSInputMethod method;
+        const char* preview;
+    };
+
+    const InputCase cases[] = {
+        { "native-ios", "GlobalEvent", MaaMacOSInputMethod_Gesture, "Gesture" },
+        { "background", "Gesture", MaaMacOSInputMethod_PostToPid, "PostToPid" },
+        { "foreground", "Gesture", MaaMacOSInputMethod_GlobalEvent, "GlobalEvent" },
+        { "default-input", "Gesture", MaaMacOSInputMethod_Gesture, "Gesture" },
+        { "default-input", "", MaaMacOSInputMethod_GlobalEvent, "GlobalEvent" },
+        { "default-input", "unknown", MaaMacOSInputMethod_GlobalEvent, "GlobalEvent" },
+    };
+    for (const auto& [controller, local, method, preview] : cases) {
+        config.controller.name = controller;
+        config.macos.input = local;
+        const auto user = unique_temp_directory();
+        require(configurator.save(user), "the macOS input preference should save");
+        Configurator restored;
+        require(restored.load(root, user), "the saved macOS input preference should reload");
+        const auto runtime = restored.generate_runtime();
+        const auto* macos = runtime ? std::get_if<RuntimeParam::MacOSParam>(&runtime->controller_param) : nullptr;
+        const std::string description = std::string(controller) + " with local input '" + local + "'";
+        require(macos && macos->input == method, "the macOS runtime should resolve " + description);
+        {
+            StreamRedirector redirector;
+            Interactor interactor(user);
+            require(interactor.load(root), "the CLI should load " + description);
+            interactor.print_config();
+            require(
+                redirector.output().str().find(std::string("Input: ") + preview + "\n") != std::string::npos,
+                "the preview should match the runtime input method for " + description);
+        }
+        std::filesystem::remove_all(user);
+    }
+    std::filesystem::remove_all(root);
+}
+
 void test_linux_capture_methods()
 {
     using namespace MAA_PROJECT_INTERFACE_NS;
@@ -852,6 +916,7 @@ int main(int argc, char** argv)
     const std::filesystem::path fixture_dir = MAAPICLI_TEST_FIXTURE_DIR;
     test_custom_controller();
     test_win32_bind_later();
+    test_macos_input_methods();
     test_linux_capture_methods();
     test_preset_controller_filter(fixture_dir.parent_path() / "pi_extensions");
     test_path_inputs_and_agent_environment(fixture_dir.parent_path() / "pi_extensions");
