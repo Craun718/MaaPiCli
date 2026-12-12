@@ -445,7 +445,7 @@ void Interactor::print_config()
         if (!pc.address.empty()) {
             const auto* controller = find_current_controller();
             const auto uuid = pc.resolve_uuid(controller ? std::string_view(controller->playcover.uuid) : std::string_view());
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n\t\t{}\n", pc.address, uuid));
+            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n\t\t{}\n", pc.address, MaaPiCliTerminal::sanitize(uuid)));
         }
         if (!kPlayCoverSupported) {
             std::cout << "\t\t(PlayCover is only available on macOS)\n";
