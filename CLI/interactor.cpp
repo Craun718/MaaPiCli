@@ -943,14 +943,24 @@ bool Interactor::select_adb_auto_detect()
 
 bool Interactor::select_adb_manual_input()
 {
-    auto adb_path = read_line("Please input ADB path: ");
+    auto read_required = [](std::string_view field) -> std::optional<std::string> {
+        while (auto value = read_line(std::format("Please input {}: ", field))) {
+            if (value->find_first_not_of(" \t\r\n\v\f") != std::string::npos) {
+                return value;
+            }
+            std::cout << field << " cannot be empty.\n";
+        }
+        return std::nullopt;
+    };
+
+    auto adb_path = read_required("ADB path");
     if (!adb_path) {
         input_aborted_ = true;
         return false;
     }
     std::cout << "\n";
 
-    auto adb_address = read_line("Please input ADB address: ");
+    auto adb_address = read_required("ADB address");
     if (!adb_address) {
         input_aborted_ = true;
         return false;

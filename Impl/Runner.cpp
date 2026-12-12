@@ -557,6 +557,19 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
 
 bool Runner::run(const RuntimeParam& param)
 {
+    const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
+    if (p_adb_param && !p_adb_param->harmonyos) {
+        constexpr std::string_view whitespace = " \t\r\n\v\f";
+        if (p_adb_param->adb_path.find_first_not_of(whitespace) == std::string::npos) {
+            LogError << "ADB path is empty. Select an ADB device or enter its path and address.";
+            return false;
+        }
+        if (p_adb_param->address.find_first_not_of(whitespace) == std::string::npos) {
+            LogError << "ADB address is empty. Select an ADB device or enter its path and address.";
+            return false;
+        }
+    }
+
     const auto* p_win32_param = std::get_if<RuntimeParam::Win32Param>(&param.controller_param);
 #ifndef _WIN32
     if (p_win32_param && p_win32_param->child_session) {
@@ -575,7 +588,7 @@ bool Runner::run(const RuntimeParam& param)
         MaaToolkitWin32ChildSessionDestroy);
 #endif
     MaaController* controller_handle = nullptr;
-    if (const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param)) {
+    if (p_adb_param) {
         if (const auto& device = p_adb_param->harmonyos) {
             controller_handle = MaaHarmonyOSControllerCreate(
                 device->hdc_path.c_str(),
