@@ -667,9 +667,9 @@ struct RuntimeParam
         std::string name;
         std::string adb_path;
         std::string address;
-        MaaAdbScreencapMethod screencap = MaaAdbScreencapMethod_None;
-        MaaAdbInputMethod input = MaaAdbInputMethod_None;
-        std::string config;
+        MaaAdbScreencapMethod screencap = MaaAdbScreencapMethod_Default;
+        MaaAdbInputMethod input = MaaAdbInputMethod_Default;
+        std::string config = "{}";
         std::string agent_path;
         std::optional<Configuration::HarmonyOSDevice> harmonyos; // Use HDC instead of ADB when set.
     };
