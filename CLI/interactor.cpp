@@ -442,9 +442,8 @@ void Interactor::print_config()
     } break;
     case InterfaceData::Controller::Type::PlayCover: {
         const auto& pc = config_.configuration().playcover;
-        if (!pc.address.empty()) {
-            const auto* controller = find_current_controller();
-            const auto uuid = pc.resolve_uuid(controller ? std::string_view(controller->playcover.uuid) : std::string_view());
+        if (const auto* controller = find_current_controller(); controller && !pc.address.empty()) {
+            const auto uuid = controller->playcover.resolved_uuid();
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n\t\t{}\n", pc.address, MaaPiCliTerminal::sanitize(uuid)));
         }
         if (!kPlayCoverSupported) {
@@ -777,8 +776,7 @@ bool Interactor::select_controller()
     }
     const auto& controller = all_controllers[index];
 
-    const bool controller_changed = config_.configuration().controller.name != controller.name;
-    if (controller.type == InterfaceData::Controller::Type::IOS && controller_changed) {
+    if (controller.type == InterfaceData::Controller::Type::IOS && config_.configuration().controller.name != controller.name) {
         config_.configuration().ios = { };
     }
     config_.configuration().controller.name = controller.name;
@@ -815,7 +813,7 @@ bool Interactor::select_controller()
             }
         }
         config_.configuration().controller.type = InterfaceData::Controller::Type::PlayCover;
-        return select_playcover(controller.playcover, controller_changed);
+        return select_playcover(controller.playcover);
     case InterfaceData::Controller::Type::Linux:
         if (!kLinuxSupported) {
             std::cout << "\nLinux controller is only available on Linux.\n";
@@ -978,9 +976,7 @@ bool Interactor::select_adb_manual_input()
     return true;
 }
 
-bool Interactor::select_playcover(
-    const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::PlayCoverConfig& playcover_config,
-    bool controller_changed)
+bool Interactor::select_playcover(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::PlayCoverConfig& playcover_config)
 {
     std::cout << "### Configure PlayCover ###\n\n";
 
@@ -997,9 +993,7 @@ bool Interactor::select_playcover(
     }
 
     pc.address = buffer->empty() ? default_address : *buffer;
-    if (controller_changed || !playcover_config.uuid.empty()) {
-        pc.uuid = playcover_config.uuid;
-    }
+    pc.uuid = playcover_config.uuid;
     std::cout << "\n";
 
     return true;
