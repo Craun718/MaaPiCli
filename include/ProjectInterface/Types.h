@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -556,6 +557,14 @@ struct Configuration
     {
         std::string address;
         std::string uuid;
+
+        std::string_view resolve_uuid(std::string_view declared_uuid) const
+        {
+            if (!declared_uuid.empty()) {
+                return declared_uuid;
+            }
+            return uuid.empty() ? std::string_view("maa.playcover") : std::string_view(uuid);
+        }
 
         bool operator==(const PlayCoverConfig&) const = default;
 
