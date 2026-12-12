@@ -36,6 +36,7 @@
 #include "MaaUtils/Platform.h"
 #include "MaaUtils/ScopeLeave.hpp"
 #include "MaaUtils/StringMisc.hpp"
+#include "MacOSInput.h"
 #include "ProjectInterface/Parser.h"
 #include "SecretStore.h"
 
@@ -314,19 +315,6 @@ MaaMacOSScreencapMethod parse_macos_screencap_method(const std::string& method)
     return MaaMacOSScreencapMethod_None;
 }
 
-MaaMacOSInputMethod parse_macos_input_method(const std::string& method)
-{
-    static const std::unordered_map<std::string, MaaMacOSInputMethod> mapping = {
-        { "GlobalEvent", MaaMacOSInputMethod_GlobalEvent },
-        { "PostToPid", MaaMacOSInputMethod_PostToPid },
-    };
-
-    if (auto it = mapping.find(method); it != mapping.end()) {
-        return it->second;
-    }
-    return MaaMacOSInputMethod_None;
-}
-
 MaaIOSScreencapMethod parse_ios_screencap_method(const std::string& method)
 {
     static const std::unordered_map<std::string, MaaIOSScreencapMethod> mapping = {
@@ -367,6 +355,8 @@ MaaLinuxScreencapMethod parse_linux_screencap_method(const std::string& method)
 {
     static const std::unordered_map<std::string, MaaLinuxScreencapMethod> mapping = {
         { "Wlr", MaaLinuxScreencapMethod_Wlr },
+        { "ExtImage", MaaLinuxScreencapMethod_ExtImage },
+        { "Weston", MaaLinuxScreencapMethod_Weston },
         { "PipeWire", MaaLinuxScreencapMethod_PipeWire },
     };
 
@@ -1490,7 +1480,17 @@ void merge_local_changes(const Configuration& baseline, const Configuration& loc
             persisted.ios.config[key] = value;
         }
     }
-    merge_field(&Configuration::win32);
+    if (local.win32.bind_later != baseline.win32.bind_later || local.win32.child_session != baseline.win32.child_session) {
+        persisted.win32.child_session = local.win32.child_session;
+        persisted.win32.bind_later = local.win32.bind_later;
+    }
+    if (persisted.controller.name == local.controller.name && !persisted.win32.bind_later && !local.win32.bind_later
+        && !persisted.win32.child_session && !local.win32.child_session) {
+        // HWNDs are process-local. Keep the selected window across saves in this session.
+        persisted.win32.hwnd = local.win32.hwnd;
+        persisted.win32.class_name = local.win32.class_name;
+        persisted.win32.window_name = local.win32.window_name;
+    }
     merge_field(&Configuration::macos);
     merge_field(&Configuration::playcover);
     merge_field(&Configuration::gamepad);
@@ -1513,7 +1513,13 @@ bool Configurator::load(const std::filesystem::path& resource_dir, const std::fi
 {
     LogFunc << VAR(resource_dir) << VAR(user_dir);
 
-    auto data_opt = Parser::parse_interface(resource_dir / kInterfaceFilename);
+    std::error_code error;
+    const auto project_dir = std::filesystem::absolute(resource_dir.empty() ? "." : resource_dir, error);
+    if (error) {
+        LogError << "Failed to resolve project directory" << VAR(resource_dir) << VAR(error.message());
+        return false;
+    }
+    auto data_opt = Parser::parse_interface(project_dir / kInterfaceFilename);
     if (!data_opt) {
         LogError << "Failed to parse interface.json";
         return false;
@@ -1524,7 +1530,6 @@ bool Configurator::load(const std::filesystem::path& resource_dir, const std::fi
         return false;
     }
 
-    std::error_code error;
     user_dir_ = std::filesystem::absolute(user_dir, error);
     if (error) {
         LogError << "Failed to resolve user data directory" << VAR(user_dir) << VAR(error.message());
@@ -1543,7 +1548,7 @@ bool Configurator::load(const std::filesystem::path& resource_dir, const std::fi
         first_time_use_ = true;
     }
 
-    resource_dir_ = resource_dir;
+    resource_dir_ = project_dir;
     loaded_config_ = config_;
 
     // 加载翻译文件
@@ -1611,6 +1616,7 @@ bool Configurator::save(const std::filesystem::path& user_dir)
 
     config_ = std::move(persisted_config);
     loaded_config_ = config_;
+    first_time_use_ = false;
     return true;
 }
 
@@ -1633,6 +1639,13 @@ std::optional<bool> Configurator::update_welcome_snapshots(
     ExistingConfigurationFile existing_file(*target_path);
     if (!existing_file.valid()) {
         return std::nullopt;
+    }
+    if (!existing_file.exists() && first_time_use_) {
+        // Show the announcement during setup. The first successful save persists it with the user's choices.
+        const bool changed = config_.last_welcome != declared || config_.last_resolved_welcome != resolved;
+        config_.last_welcome = std::move(declared);
+        config_.last_resolved_welcome = std::move(resolved);
+        return changed;
     }
     if (!existing_file.exists()) {
         LogError << "Cannot update welcome snapshots before a configuration exists"
@@ -1740,6 +1753,10 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
 
     switch (controller.type) {
     case InterfaceData::Controller::Type::Adb: {
+        if (config_.adb.harmonyos) {
+            runtime.controller_param = RuntimeParam::AdbParam { .harmonyos = config_.adb.harmonyos };
+            break;
+        }
         RuntimeParam::AdbParam adb;
 
         adb.name = config_.adb.name;
@@ -1748,6 +1765,14 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         adb.agent_path = MaaNS::path_to_utf8_string(resource_dir_ / "MaaAgentBinary");
 
         runtime.controller_param = std::move(adb);
+    } break;
+
+    case InterfaceData::Controller::Type::Custom: {
+        const auto& custom = controller.custom.value();
+        runtime.controller_param = RuntimeParam::CustomParam {
+            MaaNS::path_to_utf8_string(resource_dir_ / MaaNS::path(custom.library)),
+            custom.config.dumps(),
+        };
     } break;
 
     case InterfaceData::Controller::Type::IOS: {
@@ -1791,9 +1816,13 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
     } break;
 
     case InterfaceData::Controller::Type::Win32: {
+        if (config_.win32.child_session) {
+            runtime.controller_param = RuntimeParam::Win32Param { .child_session = true };
+            break;
+        }
         RuntimeParam::Win32Param win32;
 
-        win32.hwnd = config_.win32.hwnd;
+        win32.hwnd = config_.win32.bind_later ? nullptr : config_.win32.hwnd;
 
         // v2: parse from config, use default if not specified or invalid
         if (!controller.win32.screencap.empty()) {
@@ -1801,6 +1830,9 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         }
         if (win32.screencap == MaaWin32ScreencapMethod_None) {
             win32.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup;
+            if (config_.win32.bind_later) {
+                win32.screencap |= MaaWin32ScreencapMethod_DXGI_DesktopDup_Window;
+            }
         }
 
         if (!controller.win32.mouse.empty()) {
@@ -1833,12 +1865,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
             macos.screencap = MaaMacOSScreencapMethod_ScreenCaptureKit;
         }
 
-        if (!controller.macos.input.empty()) {
-            macos.input = parse_macos_input_method(controller.macos.input);
-        }
-        if (macos.input == MaaMacOSInputMethod_None) {
-            macos.input = MaaMacOSInputMethod_GlobalEvent;
-        }
+        macos.input = MaaPiCliMacOSInput::resolve(controller.macos.input, config_.macos.input).value;
 
         runtime.controller_param = std::move(macos);
     } break;
@@ -1847,7 +1874,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         RuntimeParam::PlayCoverParam playcover;
 
         playcover.address = config_.playcover.address;
-        playcover.uuid = config_.playcover.uuid.empty() ? "maa.playcover" : config_.playcover.uuid;
+        playcover.uuid = controller.playcover.resolved_uuid();
 
         if (playcover.address.empty()) {
             LogError << "PlayCover address is empty";
@@ -1894,7 +1921,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
             lnx.input = MaaLinuxInputMethod_Wlr;
         }
 
-        lnx.wlr_socket_path = config_.lnx.wlr_socket_path;
+        lnx.wlr_socket_path = config_.lnx.wlr_socket_path.empty() ? controller.lnx.wlr_socket_path : config_.lnx.wlr_socket_path;
         lnx.uinput_screen_width = config_.lnx.uinput_screen_width;
         lnx.uinput_screen_height = config_.lnx.uinput_screen_height;
         lnx.eis_socket_path = config_.lnx.eis_socket_path;
@@ -1971,7 +1998,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
 
     // v2.5.0: prepare PI_* env vars
     std::unordered_map<std::string, std::string> pi_env;
-    pi_env["PI_INTERFACE_VERSION"] = "v2.11.0";
+    pi_env["PI_INTERFACE_VERSION"] = "v2.12.1";
     pi_env["PI_CLIENT_NAME"] = "MaaPiCli";
 #ifndef MAA_PI_CLI_VERSION
 #define MAA_PI_CLI_VERSION "unknown"
@@ -1987,6 +2014,9 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
     // PI_CONTROLLER: serialize selected controller with i18n resolved
     {
         json::value ctrl_json = controller.to_json();
+        if (!controller.custom) {
+            ctrl_json.erase("custom");
+        }
         if (ctrl_json.contains("label")) {
             ctrl_json["label"] = translate(controller.label);
         }
@@ -2134,21 +2164,17 @@ bool Configurator::merge_option_overrides(RuntimeParam::Task& runtime_task, cons
                     return false;
                 }
 
-                // Referenced modifier placeholders must exist in the configured combo, otherwise
-                // the placeholder would reach the pipeline as a literal string.
-                const auto placeholder_referenced = [&](std::string_view suffix) {
-                    return override_str.find("{" + hotkey_def.name + "}" + std::string(suffix)) != std::string::npos;
-                };
-                bool modifier_missing = false;
-                for (size_t m = parts->modifiers.size(); m < 2; ++m) {
-                    if (placeholder_referenced(m == 0 ? ".modifier1" : ".modifier2")) {
-                        modifier_missing = true;
-                    }
+                // Normalize the transitional spelling before checking or replacing placeholders.
+                const std::string& name = hotkey_def.name;
+                for (const auto* suffix : { ".primary", ".modifier1", ".modifier2" }) {
+                    override_str = MaaNS::string_replace_all(override_str, "{" + name + suffix + "}", "{" + name + "}" + suffix);
                 }
-                if (modifier_missing) {
-                    LogError << "Combo has fewer modifiers than the override references" << VAR(config_option.name) << VAR(hotkey_def.name)
-                             << VAR(combo);
-                    return false;
+                for (size_t m = parts->modifiers.size(); m < 2; ++m) {
+                    if (override_str.find("{" + name + "}.modifier" + std::to_string(m + 1)) != std::string::npos) {
+                        LogError << "Combo has fewer modifiers than the override references" << VAR(config_option.name) << VAR(name)
+                                 << VAR(combo);
+                        return false;
+                    }
                 }
 
                 // v2.8.0: hotkey placeholders are replaced with a single integer key code.
@@ -2158,7 +2184,6 @@ bool Configurator::merge_option_overrides(RuntimeParam::Task& runtime_task, cons
                     override_str = MaaNS::string_replace_all(override_str, std::string(placeholder), value);
                 };
 
-                const std::string name = hotkey_def.name;
                 replace_with_code("{" + name + "}.primary", parts->primary);
                 if (parts->modifiers.size() > 0) {
                     replace_with_code("{" + name + "}.modifier1", parts->modifiers[0]);

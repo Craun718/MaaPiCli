@@ -19,6 +19,7 @@ private:
         Complete,
         Exit,
         Aborted,
+        Failed,
     };
 
     bool interact_for_first_time_use();
@@ -37,7 +38,7 @@ private:
     bool select_ios_device();
     bool select_ios_auto_detect();
 
-    bool select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::Win32Config& win32_config);
+    bool select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::Win32Config& win32_config, bool configuring);
     bool select_macos(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::MacOSConfig& macos_config);
     bool select_playcover(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::PlayCoverConfig& playcover_config);
     bool select_gamepad(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::GamepadConfig& gamepad_config);
@@ -86,11 +87,13 @@ private:
         const std::string& option_name,
         const std::string& task_display_name,
         std::vector<MAA_PROJECT_INTERFACE_NS::Configuration::Option>& config_options,
-        bool auto_accept_default = false);
+        bool auto_accept_default = false,
+        const std::vector<MAA_PROJECT_INTERFACE_NS::Configuration::Option>* current_options = nullptr);
 
     void print_config_tasks(bool with_index = true) const;
 
     bool check_validity();
+    bool check_macos_window();
 
     bool save_config();
 

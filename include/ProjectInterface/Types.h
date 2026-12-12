@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -21,6 +22,14 @@ struct InterfaceData
 
     struct Controller
     {
+        struct CustomConfig
+        {
+            std::string library;
+            json::object config;
+
+            MEO_JSONIZATION(library, MEO_OPT config);
+        };
+
         struct IOSConfig
         {
             std::string udid;
@@ -56,6 +65,8 @@ struct InterfaceData
             std::string address;
             std::string uuid;
 
+            std::string_view resolved_uuid() const { return uuid.empty() ? std::string_view("maa.playcover") : std::string_view(uuid); }
+
             MEO_JSONIZATION(MEO_OPT address, MEO_OPT uuid);
         };
 
@@ -75,8 +86,9 @@ struct InterfaceData
             std::string input;
             bool use_win32_vk_code = false;
             std::string pipewire_source = "Gamescope";
+            std::string wlr_socket_path;
 
-            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source);
+            MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source, MEO_OPT wlr_socket_path);
         };
 
         enum class Type
@@ -89,12 +101,14 @@ struct InterfaceData
             PlayCover,
             Gamepad,
             Linux,
+            Custom,
         };
 
         std::string name;
         std::string label;
         std::string description;
         Type type = Type::Adb;
+        std::optional<std::vector<std::string>> platforms;
 
         // 是否需要管理员权限（例如某些 Win32 输入方式需要更高权限）
         bool permission_required = false;
@@ -117,12 +131,14 @@ struct InterfaceData
         PlayCoverConfig playcover;
         GamepadConfig gamepad;
         LinuxConfig lnx;
+        std::optional<CustomConfig> custom;
 
         MEO_JSONIZATION(
             name,
             MEO_OPT label,
             MEO_OPT description,
             type,
+            MEO_OPT platforms,
             MEO_OPT permission_required,
             MEO_OPT display_short_side,
             MEO_OPT display_long_side,
@@ -135,7 +151,8 @@ struct InterfaceData
             MEO_OPT macos,
             MEO_OPT playcover,
             MEO_OPT gamepad,
-            MEO_OPT MEO_KEY("linux") lnx);
+            MEO_OPT MEO_KEY("linux") lnx,
+            MEO_OPT custom);
     };
 
     struct Resource
@@ -455,11 +472,12 @@ struct Configuration
         std::wstring class_name;
         std::wstring window_name;
 
-        int _placeholder = 0;
+        bool bind_later = false;
+        bool child_session = false;
 
         bool operator==(const Win32Config&) const = default;
 
-        MEO_JSONIZATION(MEO_OPT _placeholder);
+        MEO_JSONIZATION(MEO_OPT bind_later, MEO_OPT child_session);
     };
 
     struct MacOSConfig
@@ -474,15 +492,55 @@ struct Configuration
         MEO_JSONIZATION(MEO_OPT window_id, MEO_OPT title, MEO_OPT screencap, MEO_OPT input);
     };
 
+    struct HarmonyOSDevice
+    {
+        std::string hdc_path;
+        std::string serial;
+
+        bool operator==(const HarmonyOSDevice&) const = default;
+        MEO_JSONIZATION(hdc_path, serial);
+    };
+
     struct AdbConfig
     {
         std::string name;
         std::string adb_path;
         std::string address;
 
+        std::optional<HarmonyOSDevice> harmonyos;
+
         bool operator==(const AdbConfig&) const = default;
 
-        MEO_JSONIZATION(name, adb_path, address);
+        MEO_CHECKJSON(name, adb_path, address, MEO_OPT harmonyos);
+
+        json::value to_json() const
+        {
+            json::object result { { "name", name }, { "adb_path", adb_path }, { "address", address } };
+            if (harmonyos) {
+                result.emplace("harmonyos", *harmonyos);
+            }
+            return result;
+        }
+
+        bool from_json(const json::value& in, std::string& error_key)
+        {
+            if (!check_json(in, error_key)) {
+                return false;
+            }
+            name = in.at("name").as_string();
+            adb_path = in.at("adb_path").as_string();
+            address = in.at("address").as_string();
+            const auto* device = in.find_value("harmonyos");
+            // Read null explicitly so meojson does not try to convert it to a device object.
+            harmonyos = device && !device->is_null() ? std::optional(device->as<HarmonyOSDevice>()) : std::nullopt;
+            return true;
+        }
+
+        bool from_json(const json::value& in)
+        {
+            std::string error_key;
+            return from_json(in, error_key);
+        }
     };
 
     struct IOSConfig
@@ -612,10 +670,17 @@ struct RuntimeParam
         std::string name;
         std::string adb_path;
         std::string address;
-        MaaAdbScreencapMethod screencap = MaaAdbScreencapMethod_None;
-        MaaAdbInputMethod input = MaaAdbInputMethod_None;
-        std::string config;
+        MaaAdbScreencapMethod screencap = MaaAdbScreencapMethod_Default;
+        MaaAdbInputMethod input = MaaAdbInputMethod_Default;
+        std::string config = "{}";
         std::string agent_path;
+        std::optional<Configuration::HarmonyOSDevice> harmonyos; // Use HDC instead of ADB when set.
+    };
+
+    struct CustomParam
+    {
+        std::string library;
+        std::string config;
     };
 
     struct IOSParam
@@ -632,6 +697,7 @@ struct RuntimeParam
         MaaWin32ScreencapMethod screencap = MaaWin32ScreencapMethod_None;
         MaaWin32InputMethod mouse = MaaWin32InputMethod_None;
         MaaWin32InputMethod keyboard = MaaWin32InputMethod_None;
+        bool child_session = false; // Use the RDP Provider instead of hwnd and the host Win32 methods.
     };
 
     struct MacOSParam
@@ -690,7 +756,8 @@ struct RuntimeParam
         std::filesystem::path cwd;
     };
 
-    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam> controller_param;
+    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam, CustomParam>
+        controller_param;
     std::vector<std::filesystem::path> resource_path;
     size_t primary_resource_count = 0; // resource.path 加载数量，加载完成后、附加资源前校验 hash
     std::string resource_hash;

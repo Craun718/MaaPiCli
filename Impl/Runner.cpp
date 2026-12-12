@@ -8,6 +8,7 @@
 #include <utility>
 
 #ifdef _WIN32
+#include <future>
 #include <system_error>
 #endif
 
@@ -25,7 +26,6 @@
 #include "MaaFramework/MaaAPI.h"
 #include "MaaToolkit/MaaToolkitAPI.h"
 
-#include "Common/MaaTypes.h"
 #include "MaaUtils/Encoding.h"
 #include "MaaUtils/Logger.h"
 #include "MaaUtils/Platform.h"
@@ -445,7 +445,7 @@ bool run_pretask_process(const RuntimeParam::Pretask& pretask)
 
 }
 
-RuntimeParam::AdbParam reconfig_adb(const RuntimeParam::AdbParam& raw)
+std::optional<RuntimeParam::AdbParam> detect_adb(const RuntimeParam::AdbParam& saved)
 {
     auto list_handle = MaaToolkitAdbDeviceListCreate();
     OnScopeLeave([&]() { MaaToolkitAdbDeviceListDestroy(list_handle); });
@@ -456,29 +456,21 @@ RuntimeParam::AdbParam reconfig_adb(const RuntimeParam::AdbParam& raw)
     for (size_t i = 0; i < size; ++i) {
         auto device_handle = MaaToolkitAdbDeviceListAt(list_handle, i);
 
-        std::string name = MaaToolkitAdbDeviceGetName(device_handle);
-        std::string path = MaaToolkitAdbDeviceGetAdbPath(device_handle);
-
-        if (name != raw.name || path != raw.adb_path) {
+        if (saved.adb_path != MaaToolkitAdbDeviceGetAdbPath(device_handle)
+            || saved.address != MaaToolkitAdbDeviceGetAddress(device_handle)) {
             continue;
         }
 
-        LogInfo << "Reconfigure ADB Param" << VAR(name) << VAR(path);
-
-        std::string new_address = MaaToolkitAdbDeviceGetAddress(device_handle);
-        if (raw.address != new_address) {
-            LogInfo << "ADB Address changed" << VAR(raw.address) << VAR(new_address);
-        }
-
-        RuntimeParam::AdbParam new_param = raw;
-        new_param.address = new_address;
+        RuntimeParam::AdbParam new_param = saved;
+        new_param.name = MaaToolkitAdbDeviceGetName(device_handle);
         new_param.input = MaaToolkitAdbDeviceGetInputMethods(device_handle);
         new_param.screencap = MaaToolkitAdbDeviceGetScreencapMethods(device_handle);
         new_param.config = MaaToolkitAdbDeviceGetConfig(device_handle);
+        LogInfo << "Using detected ADB parameters" << VAR(new_param.name) << VAR(new_param.address);
         return new_param;
     }
 
-    return raw;
+    return std::nullopt;
 }
 
 std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
@@ -489,8 +481,13 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
         { "use_win32_vk_code", raw.use_win32_vk_code },
     };
 
-    if (raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.input == MaaLinuxInputMethod_Wlr) {
+    if (raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
+        || raw.input == MaaLinuxInputMethod_Wlr) {
         obj["wlr_socket_path"] = raw.wlr_socket_path;
+    }
+
+    if (raw.screencap == MaaLinuxScreencapMethod_Weston) {
+        obj["weston_socket_path"] = raw.wlr_socket_path;
     }
 
     if (raw.screencap == MaaLinuxScreencapMethod_PipeWire) {
@@ -552,26 +549,92 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
 
 bool Runner::run(const RuntimeParam& param)
 {
+    const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
+    if (p_adb_param && !p_adb_param->harmonyos) {
+        constexpr std::string_view whitespace = " \t\r\n\v\f";
+        if (p_adb_param->adb_path.find_first_not_of(whitespace) == std::string::npos) {
+            LogError << "ADB path is empty. Select an ADB device or enter its path and address.";
+            return false;
+        }
+        if (p_adb_param->address.find_first_not_of(whitespace) == std::string::npos) {
+            LogError << "ADB address is empty. Select an ADB device or enter its path and address.";
+            return false;
+        }
+    }
+
+    const auto* p_win32_param = std::get_if<RuntimeParam::Win32Param>(&param.controller_param);
+#ifndef _WIN32
+    if (p_win32_param && p_win32_param->child_session) {
+        std::cout << "Windows child desktop is only available on Windows. Please select another target.\n";
+        return false;
+    }
+#endif
     if (!run_pretasks(param.pretask)) {
         return false;
     }
 
+#ifdef _WIN32
+    // Keep the Provider alive through tasker and controller teardown, including failed connections.
+    std::unique_ptr<MaaToolkitWin32ChildSession, decltype(&MaaToolkitWin32ChildSessionDestroy)> session(
+        nullptr,
+        MaaToolkitWin32ChildSessionDestroy);
+#endif
     MaaController* controller_handle = nullptr;
-    if (const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param)) {
-        RuntimeParam::AdbParam adb_param = reconfig_adb(*p_adb_param);
-        controller_handle = MaaAdbControllerCreate(
-            adb_param.adb_path.c_str(),
-            adb_param.address.c_str(),
-            adb_param.screencap,
-            adb_param.input,
-            adb_param.config.c_str(),
-            adb_param.agent_path.c_str());
+    bool saved_adb_target_not_detected = false;
+    if (p_adb_param) {
+        if (const auto& device = p_adb_param->harmonyos) {
+            controller_handle = MaaHarmonyOSControllerCreate(
+                device->hdc_path.c_str(),
+                device->serial.c_str(),
+                MaaHarmonyOSScreencapMethod_Default,
+                MaaHarmonyOSInputMethod_Default,
+                "{}",
+                "");
+        }
+        else {
+            const auto detected = detect_adb(*p_adb_param);
+            saved_adb_target_not_detected = !detected;
+            const auto& adb_param = detected ? *detected : *p_adb_param;
+            controller_handle = MaaAdbControllerCreate(
+                adb_param.adb_path.c_str(),
+                adb_param.address.c_str(),
+                adb_param.screencap,
+                adb_param.input,
+                adb_param.config.c_str(),
+                adb_param.agent_path.c_str());
+        }
+    }
+#ifdef _WIN32
+    else if (p_win32_param && p_win32_param->child_session) {
+        auto* connection = MaaStringBufferCreate();
+        if (!connection) {
+            LogError << "Failed to allocate the Windows child desktop connection buffer";
+            return false;
+        }
+        OnScopeLeave([&]() { MaaStringBufferDestroy(connection); });
+        std::cout << "Starting Windows child desktop. Complete any Windows authorization or sign-in prompt to continue.\n" << std::flush;
+        try {
+            session.reset(std::async(std::launch::async, MaaToolkitWin32ChildSessionStartProvider, connection).get());
+        }
+        catch (const std::system_error& error) {
+            LogError << "Failed to start Windows child desktop worker" << error.what();
+            return false;
+        }
+        if (!session) {
+            LogError << "Failed to start Windows child desktop Provider";
+            return false;
+        }
+        controller_handle = MaaIpcControllerCreate(MaaStringBufferGet(connection));
+    }
+#endif
+    else if (const auto* custom = std::get_if<RuntimeParam::CustomParam>(&param.controller_param)) {
+        controller_handle = MaaCustomControllerCreateFromLibrary(custom->library.c_str(), custom->config.c_str());
     }
     else if (const auto* p_ios_param = std::get_if<RuntimeParam::IOSParam>(&param.controller_param)) {
         controller_handle =
             MaaIOSControllerCreate(p_ios_param->udid.c_str(), p_ios_param->screencap, p_ios_param->connection, p_ios_param->config.c_str());
     }
-    else if (const auto* p_win32_param = std::get_if<RuntimeParam::Win32Param>(&param.controller_param)) {
+    else if (p_win32_param) {
         controller_handle =
             MaaWin32ControllerCreate(p_win32_param->hwnd, p_win32_param->screencap, p_win32_param->mouse, p_win32_param->keyboard);
     }
@@ -629,14 +692,19 @@ bool Runner::run(const RuntimeParam& param)
     MaaTasker* tasker_handle = MaaTaskerCreate();
     MaaResource* resource_handle = MaaResourceCreate();
 
-    // v2.3.0: focus message templates arrive through tasker notifications.
-    MaaTaskerAddSink(tasker_handle, &on_tasker_event, nullptr);
-
     OnScopeLeave([&]() {
         MaaTaskerDestroy(tasker_handle);
         MaaResourceDestroy(resource_handle);
         MaaControllerDestroy(controller_handle);
     });
+
+    if (!tasker_handle || !resource_handle) {
+        LogError << "Failed to create tasker or resource";
+        return false;
+    }
+
+    // v2.3.0: focus message templates arrive through tasker notifications.
+    MaaTaskerAddSink(tasker_handle, &on_tasker_event, nullptr);
 
     // 设置分辨率选项
     if (param.display_config.raw) {
@@ -661,54 +729,77 @@ bool Runner::run(const RuntimeParam& param)
         MaaControllerSetOption(controller_handle, MaaCtrlOption_ScreenshotTargetShortSide, &short_side, sizeof(short_side));
     }
 
-    MaaId cid = controller_handle->post_connection();
+    const MaaId cid = MaaControllerPostConnection(controller_handle);
+    if (cid == MaaInvalidId) {
+        LogError << "Failed to post controller connection";
+        return false;
+    }
     const auto primary_count = std::min(param.primary_resource_count, param.resource_path.size());
     const auto primary_end = param.resource_path.begin() + static_cast<std::ptrdiff_t>(primary_count);
 
-    auto post_resources = [resource_handle](const auto& paths) {
-        MaaId rid = 0;
+    auto load_resources = [resource_handle](const auto& paths) {
         for (const auto& path : paths) {
-            rid = resource_handle->post_bundle(path);
-        }
-        return rid;
-    };
-
-    MaaId rid = post_resources(std::ranges::subrange(param.resource_path.begin(), primary_end));
-    if (rid != 0) {
-        if (MaaStatus_Failed == resource_handle->wait(rid)) {
-            LogError << "Failed to load resource";
+            const MaaResId id = MaaResourcePostBundle(resource_handle, MaaNS::path_to_utf8_string(path).c_str());
+            if (id != MaaInvalidId && MaaResourceWait(resource_handle, id) == MaaStatus_Succeeded) {
+                continue;
+            }
+            LogError << "Failed to load resource" << VAR(path);
+            if (auto* detail = MaaStringBufferCreate()) {
+                if (MaaResourceGetLoadDetail(resource_handle, id, detail)) {
+                    LogError << MaaStringBufferGet(detail);
+                }
+                MaaStringBufferDestroy(detail);
+            }
             return false;
         }
+        return true;
+    };
+
+    if (!load_resources(std::ranges::subrange(param.resource_path.begin(), primary_end))) {
+        return false;
     }
 
     // PI v2.6.0: 校验值基于 resource.path，必须在 attach_resource_path 之前获取。
     if (!param.resource_hash.empty()) {
         auto expected_hash = param.resource_hash;
-        auto actual_hash = resource_handle->get_hash();
-        tolowers_(expected_hash);
-        tolowers_(actual_hash);
+        std::string actual_hash;
+        if (auto* hash_buffer = MaaStringBufferCreate()) {
+            if (MaaResourceGetHash(resource_handle, hash_buffer)) {
+                actual_hash = MaaStringBufferGet(hash_buffer);
+            }
+            MaaStringBufferDestroy(hash_buffer);
+        }
 
-        if (expected_hash != actual_hash) {
-            LogWarn << "Resource hash mismatch" << VAR(param.resource_hash) << VAR(actual_hash);
+        if (actual_hash.empty()) {
+            LogError << "Failed to get resource hash" << VAR(param.resource_hash);
+        }
+        else {
+            tolowers_(expected_hash);
+            tolowers_(actual_hash);
+
+            if (expected_hash != actual_hash) {
+                LogWarn << "Resource hash mismatch" << VAR(param.resource_hash) << VAR(actual_hash);
+            }
         }
     }
 
-    rid = post_resources(std::ranges::subrange(primary_end, param.resource_path.end()));
-    if (rid != 0 && MaaStatus_Failed == resource_handle->wait(rid)) {
-        LogError << "Failed to load resource";
+    if (!load_resources(std::ranges::subrange(primary_end, param.resource_path.end()))) {
         return false;
     }
 
-    tasker_handle->bind_controller(controller_handle);
-    tasker_handle->bind_resource(resource_handle);
-
-    if (MaaStatus_Failed == controller_handle->wait(cid)) {
+    // Resource loading can overlap the connection, but the IPC handshake must succeed before binding the tasker.
+    if (MaaControllerWait(controller_handle, cid) != MaaStatus_Succeeded) {
         LogError << "Failed to connect controller";
+        if (saved_adb_target_not_detected) {
+            LogError
+                << "The saved ADB target was not detected and could not be reached. Re-select the device or check its ADB path and address."
+                << VAR(p_adb_param->adb_path) << VAR(p_adb_param->address);
+        }
         return false;
     }
 
-    if (MaaStatus_Failed == resource_handle->wait(rid)) {
-        LogError << "Failed to load resource";
+    if (!MaaTaskerBindController(tasker_handle, controller_handle) || !MaaTaskerBindResource(tasker_handle, resource_handle)) {
+        LogError << "Failed to bind tasker";
         return false;
     }
 
@@ -752,19 +843,33 @@ bool Runner::run(const RuntimeParam& param)
         agents.emplace_back(agent);
     }
 
-    MaaId tid = 0;
+    bool all_succeeded = true;
+    std::vector<MaaTaskId> task_ids;
     for (const auto& task : param.task) {
-        tid = tasker_handle->post_task(task.entry, task.pipeline_override);
+        const std::string pipeline_override = task.pipeline_override.dumps();
+        const auto tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
+        if (tid == MaaInvalidId) {
+            LogError << "Failed to post task" << VAR(task.name) << VAR(task.entry);
+            all_succeeded = false;
+            break;
+        }
+        task_ids.emplace_back(tid);
     }
 
-    tasker_handle->wait(tid);
+    for (size_t i = 0; i < task_ids.size(); ++i) {
+        const auto status = MaaTaskerWait(tasker_handle, task_ids[i]);
+        if (status != MaaStatus_Succeeded) {
+            LogError << (status == MaaStatus_Cancelled ? "Task cancelled" : "Task failed") << VAR(param.task[i].name) << VAR(status);
+            all_succeeded = false;
+        }
+    }
 
     for (auto* agent : agents) {
         MaaAgentClientDisconnect(agent);
         MaaAgentClientDestroy(agent);
     }
 
-    return true;
+    return all_succeeded;
 }
 
 bool Runner::run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks)

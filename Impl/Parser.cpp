@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "MaaUtils/Logger.h"
+#include "MaaUtils/Platform.h"
 
 MAA_PROJECT_INTERFACE_NS_BEGIN
 
@@ -252,8 +253,9 @@ bool validate_display_options(const InterfaceData::Controller& controller)
 
 bool validate_linux_options(const InterfaceData::Controller& controller)
 {
-    if (!controller.lnx.screencap.empty() && controller.lnx.screencap != "Wlr" && controller.lnx.screencap != "PipeWire") {
-        LogError << "Invalid Linux screencap method, expected Wlr or PipeWire" << VAR(controller.lnx.screencap);
+    if (!controller.lnx.screencap.empty() && controller.lnx.screencap != "Wlr" && controller.lnx.screencap != "ExtImage"
+        && controller.lnx.screencap != "Weston" && controller.lnx.screencap != "PipeWire") {
+        LogError << "Invalid Linux screencap method, expected Wlr, ExtImage, Weston, or PipeWire" << VAR(controller.lnx.screencap);
         return false;
     }
 
@@ -274,7 +276,22 @@ bool validate_linux_options(const InterfaceData::Controller& controller)
     return true;
 }
 
-bool validate_interface(const InterfaceData& data)
+constexpr std::string_view host_platform()
+{
+#if defined(__ANDROID__)
+    return "android";
+#elif defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return { };
+#endif
+}
+
+bool validate_interface(InterfaceData& data)
 {
     // check interface version
     if (data.interface_version != 2) {
@@ -342,6 +359,14 @@ bool validate_interface(const InterfaceData& data)
                     return false;
                 }
             }
+            for (const auto& field : fields) {
+                for (const auto* suffix : { ".primary", ".modifier1", ".modifier2" }) {
+                    if (fields.contains(field + suffix)) {
+                        LogError << "Ambiguous hotkey field names" << VAR(name) << VAR(field) << VAR(suffix);
+                        return false;
+                    }
+                }
+            }
         }
         if (!validate_checkbox_definition(option)) {
             LogError << "Invalid checkbox count constraint" << VAR(name);
@@ -392,6 +417,23 @@ bool validate_interface(const InterfaceData& data)
             LogError << "Invalid Controller Type" << VAR(ctrl.type);
             return false;
         }
+        if (ctrl.type == InterfaceData::Controller::Type::Custom
+            && (!ctrl.custom || ctrl.custom->library.empty() || ctrl.custom->library.find('\0') != std::string::npos
+                || MaaNS::path(ctrl.custom->library).has_root_path())) {
+            LogError << "Custom controller requires a relative library path" << VAR(ctrl.name);
+            return false;
+        }
+        if (ctrl.platforms) {
+            static constexpr std::array<std::string_view, 4> platforms { "windows", "macos", "linux", "android" };
+            std::unordered_set<std::string_view> seen;
+            if (ctrl.type != InterfaceData::Controller::Type::Custom || ctrl.platforms->empty()
+                || !std::ranges::all_of(*ctrl.platforms, [&](const auto& p) {
+                       return std::ranges::find(platforms, p) != platforms.end() && seen.insert(p).second;
+                   })) {
+                LogError << "Invalid controller platforms" << VAR(ctrl.name);
+                return false;
+            }
+        }
         if (!validate_display_options(ctrl)) {
             return false;
         }
@@ -400,6 +442,16 @@ bool validate_interface(const InterfaceData& data)
         }
     }
 
+    std::erase_if(data.controller, [](const auto& ctrl) {
+        return ctrl.platforms && std::ranges::find(*ctrl.platforms, host_platform()) == ctrl.platforms->end();
+    });
+    std::unordered_set<std::string_view> controller_names;
+    for (const auto& controller : data.controller) {
+        if (!controller_names.emplace(controller.name).second) {
+            LogError << "Duplicate controller name on this host" << VAR(controller.name);
+            return false;
+        }
+    }
     LogInfo << "Interface Version:" << VAR(data.version);
     return true;
 }
