@@ -534,7 +534,11 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
                     const auto message = event->get("message", std::string());
                     const auto& details = event->at("details");
                     saw_transition |= message == MaaMsg_Node_Transition && details.get("to", std::string()) == "PressKey";
-                    saw_pipeline |= message == MaaMsg_Node_Action_Starting && details.contains("pipeline");
+                    if (message == MaaMsg_Node_Action_Starting && details.contains("pipeline")) {
+                        // The snapshot must carry the effective PressKey configuration, not merely exist.
+                        const auto pipeline = details.at("pipeline").dumps();
+                        saw_pipeline |= pipeline.find("ClickKey") != std::string::npos;
+                    }
                 }
             }
         }
