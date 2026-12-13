@@ -14,6 +14,9 @@ public:
     // Called by the signal handler. A request only applies to an active run.
     bool request(int exit_code) noexcept
     {
+        if (exit_code <= 0) {
+            return false;
+        }
         int expected = active;
         return state_.compare_exchange_strong(expected, exit_code) || expected > 0;
     }

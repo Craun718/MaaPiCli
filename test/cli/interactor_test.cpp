@@ -506,6 +506,8 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
                 while (!std::filesystem::exists(root / "last-key") && std::chrono::steady_clock::now() < deadline) {
                     std::this_thread::sleep_for(10ms);
                 }
+                require(!cancellation.request(0), "zero must not consume an active cancellation");
+                require(!cancellation.request(-2), "a negative exit code must not consume an active cancellation");
                 cancellation.request(130);
                 cancellation.request(143);
             });
