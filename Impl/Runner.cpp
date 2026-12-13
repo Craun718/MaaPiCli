@@ -579,7 +579,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return false;
     }
 
-    const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
+    const auto* p_adb_param = param.ipc ? nullptr : std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
     if (p_adb_param && !p_adb_param->harmonyos) {
         constexpr std::string_view whitespace = " \t\r\n\v\f";
         if (p_adb_param->adb_path.find_first_not_of(whitespace) == std::string::npos) {
@@ -592,7 +592,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
     }
 
-    const auto* p_win32_param = std::get_if<RuntimeParam::Win32Param>(&param.controller_param);
+    const auto* p_win32_param = param.ipc ? nullptr : std::get_if<RuntimeParam::Win32Param>(&param.controller_param);
 #ifndef _WIN32
     if (p_win32_param && p_win32_param->child_session) {
         std::cout << "Windows child desktop is only available on Windows. Please select another target.\n";
@@ -618,7 +618,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
 #endif
     MaaController* controller_handle = nullptr;
     bool saved_adb_target_not_detected = false;
-    if (const auto* ipc = std::get_if<RuntimeParam::IpcParam>(&param.controller_param)) {
+    if (const auto& ipc = param.ipc) {
         controller_handle = MaaIpcControllerCreate(ipc->connection.c_str());
         if (!controller_handle) {
             LogError << "Could not create the IPC controller. Check the Provider connection file and installed control units.";

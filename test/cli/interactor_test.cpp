@@ -319,9 +319,8 @@ void test_external_ipc_target()
     Configurator configurator;
     require(configurator.load(project, user) && configurator.check_configuration(), "the saved project should reload");
     const auto runtime = configurator.generate_runtime(&ipc);
-    const auto* target = runtime ? std::get_if<RuntimeParam::IpcParam>(&runtime->controller_param) : nullptr;
     require(
-        target && target->connection == ipc.connection && runtime->task.size() == 1,
+        runtime && runtime->ipc && runtime->ipc->connection == ipc.connection && runtime->task.size() == 1,
         "the runtime should retain PI tasks with the IPC target");
     std::filesystem::remove_all(root);
 }

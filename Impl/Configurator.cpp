@@ -1757,7 +1757,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime(const RuntimeParam::I
     }
 
     if (ipc) {
-        runtime.controller_param = *ipc;
+        runtime.ipc = *ipc;
     }
     else {
         switch (controller.type) {
