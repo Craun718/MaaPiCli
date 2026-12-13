@@ -47,6 +47,13 @@ public:
         if (!created) {
             return false;
         }
+#ifndef _WIN32
+        // Traces contain screenshots and pipeline details; keep them owner-only. Files inside stay unreachable to others.
+        std::filesystem::permissions(directory_, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+        if (error) {
+            return false;
+        }
+#endif
         events_.open(directory_ / "events.jsonl", std::ios::binary);
         return events_.is_open() && MaaTaskerAddSink(tasker_, on_event, this) != MaaInvalidId
                && MaaTaskerAddContextSink(tasker_, on_event, this) != MaaInvalidId;
