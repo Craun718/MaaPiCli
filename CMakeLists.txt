@@ -148,6 +148,12 @@ if(MaaPiCli_BUILD_TESTS)
     add_dependencies(MaaPiCliInteractorTest MaaPiCliFakeHdc)
     add_test(NAME MaaPiCliDeviceTargetTest COMMAND MaaPiCliInteractorTest --device-targets $<TARGET_FILE:MaaPiCliFakeHdc>)
     set_tests_properties(MaaPiCliDeviceTargetTest PROPERTIES TIMEOUT 45)
+    if(APPLE AND MaaPiCli_BUILD_EXECUTABLE)
+        add_test(
+            NAME MaaPiCliWeChatOcrUnsupportedTest
+            COMMAND "${CMAKE_COMMAND}" "-DCLI=$<TARGET_FILE:MaaPiCli>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/test/cli/wechat_ocr_unsupported.cmake")
+    endif()
     set_tests_properties(
         MaaPiCliInteractorTest MaaPiCliTextContentTest MaaPiCliDeviceTargetTest
         PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:MaaFramework::MaaUtils>")

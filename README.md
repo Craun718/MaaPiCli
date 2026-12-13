@@ -83,6 +83,20 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 将 `library` 写为相对于入口 `interface.json` 的动态库路径，并随包提供与宿主平台及架构匹配的文件。可省略 `config`，此时动态库收到空 JSON 对象。
 选择控制器和预览配置只读取声明；运行任务时，MaaPiCli 加载选定项目的动态库，以当前进程的权限执行其代码。请仅运行来源可信的项目。
 
+## WeChatOCR
+
+Windows x64 和 Linux x64 可用 `MaaPiCli --wechat-ocr` 进入交互模式，或用 `MaaPiCli -d --wechat-ocr` 直接运行。将 WeChatOCR SDK 放在 MaaFramework 动态库旁或包的 `lib` 目录，并安装兼容的微信运行时。框架会自动查找 SDK 和运行时。
+
+在需要使用的 Pipeline OCR 节点中设置 `"engine": "WeChatOCR"`。省略该字段的节点继续使用默认 OCR 引擎。CLI 开关只对当前进程生效。
+
+## 取消运行
+
+前置脚本运行完毕后，按 Ctrl+C 可取消本次启动或正在执行及排队的任务。启动期间，CLI 会等当前控制器、资源或 Agent 的调用返回，然后停止启动并清理已取得的资源。任务执行期间会先请求停止任务，再关闭控制器。Ctrl+C 的退出码为 `130`。POSIX 上也可发送 SIGTERM，退出码为 `143`。
+
+## 手动连接 ModAVD
+
+在项目的 `Adb` 设备菜单选择 **Manual ModAVD (ADB + EmulatorExtras)**，填写 ADB 程序路径、设备地址、ModAVD 安装目录和该实例的控制台端口。安装目录应包含 ModAVD 自带的 `extras` 库。CLI 会保存这些参数，并在运行时启用 ModAVD 截图和输入。若 Toolkit 同时发现该实例，手填的安装目录和端口优先。
+
 ## HarmonyOS 与 Windows 子桌面
 
 这两项是 MaaPiCli 的本地目标选项，不新增 ProjectInterface 控制器类型，也不改变项目原有 ADB 或 Win32 的默认行为。
@@ -115,7 +129,7 @@ CLI 可组合以下 Linux 截图和输入方式：
 
 ## Win32 冷启动
 
-配置 Win32 控制器时，选择 `Start without a window` 可保存延迟绑定设置。此后 `-d` 可在窗口出现前连接，流水线可先执行 `StartApp`，再用 `BindTarget` 选择窗口。若在项目中指定了截图方式，请选择支持目标窗口或桌面的方式。
+配置 Win32 控制器时，选择 `Start without a window` 可保存延迟绑定设置。此后 `-d` 可在窗口出现前连接，流水线可先执行 `StartApp`，再用 `BindTarget` 选择窗口。默认截图方式同时支持窗口和主显示器，已选窗口启动后也可用 `BindTarget` 切换。若在项目中指定了截图方式，请选择支持目标窗口或桌面的方式。
 
 ## macOS 控制器
 

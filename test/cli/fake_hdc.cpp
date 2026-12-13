@@ -48,6 +48,16 @@ int fake_hdc(int argc, Char* argv[])
         return 1;
     }
     if (matches(4, "echo maa-ok")) {
+        if (std::filesystem::exists(root / "hold-connect")) {
+            std::ofstream(root / "connecting").put('\n');
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (!std::filesystem::exists(root / "release-connect") && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(10ms);
+            }
+            if (!std::filesystem::exists(root / "release-connect")) {
+                return 1;
+            }
+        }
         std::cout << "maa-ok\n";
         return 0;
     }
@@ -71,6 +81,11 @@ int fake_hdc(int argc, Char* argv[])
             return 1;
         }
         std::this_thread::sleep_for(50s);
+        return 0;
+    }
+    if (matches(4, "uitest uiInput keyEvent 1")) {
+        std::ofstream(root / "queued-key").put('\n');
+        std::cout << "No Error\n";
         return 0;
     }
     if (matches(4, "uitest uiInput keyEvent 2")) {

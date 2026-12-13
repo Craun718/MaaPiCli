@@ -501,6 +501,20 @@ struct Configuration
         MEO_JSONIZATION(hdc_path, serial);
     };
 
+    struct ModAVDDevice
+    {
+        std::string path;
+        int console_port = 0;
+
+        bool valid() const
+        {
+            return path.find_first_not_of(" \t\r\n\v\f") != std::string::npos && console_port >= 1 && console_port <= 65535;
+        }
+
+        bool operator==(const ModAVDDevice&) const = default;
+        MEO_JSONIZATION(path, console_port);
+    };
+
     struct AdbConfig
     {
         std::string name;
@@ -508,16 +522,20 @@ struct Configuration
         std::string address;
 
         std::optional<HarmonyOSDevice> harmonyos;
+        std::optional<ModAVDDevice> modavd;
 
         bool operator==(const AdbConfig&) const = default;
 
-        MEO_CHECKJSON(name, adb_path, address, MEO_OPT harmonyos);
+        MEO_CHECKJSON(name, adb_path, address, MEO_OPT harmonyos, MEO_OPT modavd);
 
         json::value to_json() const
         {
             json::object result { { "name", name }, { "adb_path", adb_path }, { "address", address } };
             if (harmonyos) {
                 result.emplace("harmonyos", *harmonyos);
+            }
+            if (modavd) {
+                result.emplace("modavd", *modavd);
             }
             return result;
         }
@@ -533,6 +551,8 @@ struct Configuration
             const auto* device = in.find_value("harmonyos");
             // Read null explicitly so meojson does not try to convert it to a device object.
             harmonyos = device && !device->is_null() ? std::optional(device->as<HarmonyOSDevice>()) : std::nullopt;
+            const auto* extras = in.find_value("modavd");
+            modavd = extras && !extras->is_null() ? std::optional(extras->as<ModAVDDevice>()) : std::nullopt;
             return true;
         }
 
@@ -675,6 +695,7 @@ struct RuntimeParam
         std::string config = "{}";
         std::string agent_path;
         std::optional<Configuration::HarmonyOSDevice> harmonyos; // Use HDC instead of ADB when set.
+        std::optional<Configuration::ModAVDDevice> modavd;
     };
 
     struct CustomParam
@@ -767,6 +788,7 @@ struct RuntimeParam
 
     std::vector<Agent> agent;
     DisplayConfig display_config;
+    bool wechat_ocr = false;
 };
 
 MAA_PROJECT_INTERFACE_NS_END
