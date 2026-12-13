@@ -33,7 +33,7 @@ private:
     bool select_controller();
     bool select_adb();
     bool select_adb_auto_detect();
-    bool select_adb_manual_input();
+    bool select_adb_manual_input(bool use_modavd = false);
 
     bool select_ios(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::IOSConfig& ios_config);
     bool select_ios_device();

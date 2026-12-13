@@ -87,6 +87,10 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 
 任务开始提交后，按 Ctrl+C 可取消正在执行及排队的任务。CLI 会等待任务结束并关闭控制器，再以状态码 `130` 退出。POSIX 上也可发送 SIGTERM，退出码为 `143`。
 
+## 手动连接 ModAVD
+
+在项目的 `Adb` 设备菜单选择 **Manual ModAVD (ADB + EmulatorExtras)**，填写 ADB 程序路径、设备地址、ModAVD 安装目录和该实例的控制台端口。安装目录应包含 ModAVD 自带的 `extras` 库。CLI 会保存这些参数，并在运行时启用 ModAVD 截图和输入。若 Toolkit 同时发现该实例，手填的安装目录和端口优先。
+
 ## HarmonyOS 与 Windows 子桌面
 
 这两项是 MaaPiCli 的本地目标选项，不新增 ProjectInterface 控制器类型，也不改变项目原有 ADB 或 Win32 的默认行为。

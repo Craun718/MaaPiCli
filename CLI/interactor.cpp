@@ -415,6 +415,10 @@ void Interactor::print_config()
         }
         std::cout << MAA_NS::utf8_to_crt(
             std::format("\t\t{}\n\t\t{}\n", config_.configuration().adb.adb_path, config_.configuration().adb.address));
+        if (const auto& modavd = config_.configuration().adb.modavd) {
+            std::cout << MAA_NS::utf8_to_crt(
+                std::format("\t\tModAVD: {} (console port {})\n", MaaPiCliTerminal::sanitize(modavd->path), modavd->console_port));
+        }
         break;
     case InterfaceData::Controller::Type::IOS: {
         const auto& ios = config_.configuration().ios;
@@ -872,9 +876,10 @@ bool Interactor::select_adb()
     std::cout << "\t1. Auto detect (ADB)\n";
     std::cout << "\t2. Manual input (ADB)\n";
     std::cout << "\t3. HarmonyOS device (HDC)\n";
+    std::cout << "\t4. Manual ModAVD (ADB + EmulatorExtras)\n";
     std::cout << "\n";
 
-    auto selected = input(3);
+    auto selected = input(4);
     if (!selected) {
         input_aborted_ = true;
         return false;
@@ -899,6 +904,8 @@ bool Interactor::select_adb()
         };
         return true;
     }
+    case 4:
+        return select_adb_manual_input(true);
     }
 
     return false;
@@ -943,6 +950,7 @@ bool Interactor::select_adb_auto_detect()
     auto device_handle = MaaToolkitAdbDeviceListAt(list_handle, index);
 
     adb_config.harmonyos.reset();
+    adb_config.modavd.reset();
     adb_config.name = MaaToolkitAdbDeviceGetName(device_handle);
     adb_config.adb_path = MaaToolkitAdbDeviceGetAdbPath(device_handle);
     adb_config.address = MaaToolkitAdbDeviceGetAddress(device_handle);
@@ -950,7 +958,7 @@ bool Interactor::select_adb_auto_detect()
     return true;
 }
 
-bool Interactor::select_adb_manual_input()
+bool Interactor::select_adb_manual_input(bool use_modavd)
 {
     auto read_required = [](std::string_view field) -> std::optional<std::string> {
         while (auto value = read_line(std::format("Please input {}: ", field))) {
@@ -974,10 +982,41 @@ bool Interactor::select_adb_manual_input()
         input_aborted_ = true;
         return false;
     }
+    std::optional<MAA_PROJECT_INTERFACE_NS::Configuration::ModAVDDevice> modavd;
+    if (use_modavd) {
+        auto directory = read_required("ModAVD installation directory");
+        if (!directory) {
+            input_aborted_ = true;
+            return false;
+        }
+
+        std::error_code error;
+        const auto path = std::filesystem::absolute(MAA_NS::path(*directory), error);
+        if (error) {
+            std::cout << "Could not resolve the ModAVD installation directory.\n";
+            return false;
+        }
+        while (auto value = read_line("ModAVD console port (1-65535): ")) {
+            int port = 0;
+            const auto end = value->data() + value->size();
+            const auto result = std::from_chars(value->data(), end, port);
+            if (result.ec == std::errc { } && result.ptr == end && port >= 1 && port <= 65535) {
+                modavd = { MAA_NS::path_to_utf8_string(path), port };
+                break;
+            }
+            std::cout << "Enter a ModAVD console port from 1 to 65535.\n";
+        }
+        if (!modavd) {
+            input_aborted_ = true;
+            return false;
+        }
+    }
+
     config_.configuration().adb = {
         .name = std::format("{}-{}", *adb_address, *adb_path),
         .adb_path = std::move(*adb_path),
         .address = std::move(*adb_address),
+        .modavd = std::move(modavd),
     };
     std::cout << "\n";
 

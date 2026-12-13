@@ -636,7 +636,18 @@ std::optional<Configuration> Parser::parse_config(const json::value& json)
         return std::nullopt;
     }
 
-    return normalized_json.as<Configuration>();
+    try {
+        auto config = normalized_json.as<Configuration>();
+        if (config.adb.modavd && !config.adb.modavd->valid()) {
+            LogError << "Invalid adb.modavd installation path or console port";
+            return std::nullopt;
+        }
+        return config;
+    }
+    catch (const json::exception& error) {
+        LogError << "Failed to read configuration" << error.what();
+        return std::nullopt;
+    }
 }
 
 std::optional<ImportData> Parser::parse_import_data(const std::filesystem::path& path)

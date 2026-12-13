@@ -28,6 +28,7 @@
 #include "MaaFramework/MaaAPI.h"
 #include "MaaToolkit/MaaToolkitAPI.h"
 
+#include "AdbConfig.h"
 #include "MaaUtils/Encoding.h"
 #include "MaaUtils/Logger.h"
 #include "MaaUtils/Platform.h"
@@ -605,9 +606,13 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
                 "");
         }
         else {
-            const auto detected = detect_adb(*p_adb_param);
+            auto detected = detect_adb(*p_adb_param);
             saved_adb_target_not_detected = !detected;
-            const auto& adb_param = detected ? *detected : *p_adb_param;
+            auto adb_param = detected ? std::move(*detected) : *p_adb_param;
+            if (adb_param.modavd && !apply_modavd_config(adb_param, *adb_param.modavd)) {
+                LogError << "Failed to apply ModAVD extras to the ADB controller configuration";
+                return false;
+            }
             controller_handle = MaaAdbControllerCreate(
                 adb_param.adb_path.c_str(),
                 adb_param.address.c_str(),

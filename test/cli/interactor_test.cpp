@@ -1,5 +1,6 @@
 #include "CLI/TextFile.h"
 #include "CLI/interactor.h"
+#include "Impl/AdbConfig.h"
 
 #include "MaaUtils/Platform.h"
 #include "ProjectInterface/Configurator.h"
@@ -298,14 +299,88 @@ void test_legacy_device_targets()
     })");
     const auto parsed = legacy ? Parser::parse_config(*legacy) : std::nullopt;
     require(
-        parsed && !parsed->adb.harmonyos && parsed->adb.address == "127.0.0.1:5555" && !parsed->win32.child_session
+        parsed && !parsed->adb.harmonyos && !parsed->adb.modavd && parsed->adb.address == "127.0.0.1:5555" && !parsed->win32.child_session
             && parsed->win32.bind_later,
         "legacy configs without local target settings must keep ordinary ADB and Win32 behavior");
     if (legacy) {
         (*legacy)["adb"]["harmonyos"] = nullptr;
+        (*legacy)["adb"]["modavd"] = nullptr;
         const auto with_null = Parser::parse_config(*legacy);
-        require(with_null && !with_null->adb.harmonyos, "an explicit null HDC setting should also keep the ADB target");
+        require(with_null && !with_null->adb.harmonyos && !with_null->adb.modavd, "explicit null extras should keep the ADB target");
+        (*legacy)["adb"]["modavd"] = json::object { { "path", "ModAVD" }, { "console_port", 65536 } };
+        require(!Parser::parse_config(*legacy), "reject a saved ModAVD port outside the valid range");
     }
+}
+
+void test_manual_modavd()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    const auto root = unique_temp_directory();
+    const auto user = root / "user";
+    const auto config_path = user / "config/maa_pi_config.json";
+    const auto install_path = MaaNS::path_to_utf8_string(root / "ModAVD install");
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "interface.json") << R"({
+        "interface_version":2,
+        "controller":[{"name":"mobile","type":"Adb"}],
+        "resource":[{"name":"default","path":["resource"]}],
+        "task":[{"name":"key","entry":"PressKey","default_check":true}]
+    })";
+    {
+        StreamRedirector streams("4\nadb\n127.0.0.1:5555\n" + install_path + "\n0\n65536\n65535\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "configure ModAVD manually");
+        require(streams.output().str().find("console port 65535") != std::string::npos, "show the saved ModAVD target");
+    }
+    Configurator configurator;
+    require(configurator.load(root, user) && configurator.check_configuration(), "reload the saved ModAVD target");
+    const auto runtime = configurator.generate_runtime();
+    const auto* adb = runtime ? std::get_if<RuntimeParam::AdbParam>(&runtime->controller_param) : nullptr;
+    const Configuration::ModAVDDevice expected { install_path, 65535 };
+    require(adb && adb->modavd == expected, "pass the saved ModAVD target to the runner");
+    if (adb && adb->modavd) {
+        for (bool detected : { false, true }) {
+            auto effective = *adb;
+            if (detected) {
+                effective.config = R"({"discovered":true,"extras":{"modavd":{"path":"old","console_port":5556},"other":true}})";
+            }
+            require(apply_modavd_config(effective, *adb->modavd), "apply explicit ModAVD extras with or without detection");
+            const auto extras = json::parse(effective.config);
+            require(
+                extras && extras->get("extras", "modavd", "enable", false)
+                    && extras->get("extras", "modavd", "path", std::string { }) == install_path
+                    && extras->get("extras", "modavd", "console_port", 0) == 65535,
+                "use manual ModAVD values in framework JSON");
+            require(
+                !detected || (extras && extras->get("discovered", false) && extras->get("extras", "other", false)),
+                "preserve unrelated detected settings");
+            require(
+                (effective.screencap & MaaAdbScreencapMethod_EmulatorExtras) && (effective.input & MaaAdbInputMethod_EmulatorExtras),
+                "enable emulator screenshot and input methods");
+        }
+    }
+    {
+        StreamRedirector streams("1\n4\nnew-adb\nnew-address\n" + install_path + "\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "EOF cancels the ModAVD edit");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && saved->adb.modavd == expected && saved->adb.adb_path == "adb", "EOF preserves the previous complete target");
+    }
+    {
+        StreamRedirector streams("1\n2\nadb\n127.0.0.1:5555\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "switch from ModAVD to ordinary ADB");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && !saved->adb.modavd && !saved->adb.harmonyos, "switching to ADB clears extras");
+    }
+    {
+        StreamRedirector streams("1\n4\nadb\n127.0.0.1:5555\n" + install_path + "\n5554\n1\n3\n\n\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "switch from ModAVD to HDC");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && !saved->adb.modavd && saved->adb.harmonyos, "switching to HDC clears extras");
+    }
+    std::filesystem::remove_all(root);
 }
 
 bool monitor_exited(const std::filesystem::path& pid_file)
@@ -954,6 +1029,7 @@ int main(int argc, char** argv)
     if (argc == 3 && std::string_view(argv[1]) == "--device-targets") {
         test_win32_bind_later();
         test_legacy_device_targets();
+        test_manual_modavd();
         test_win32_child_desktop();
         test_hdc_device_target(std::filesystem::path(argv[2]));
         return failures == 0 ? 0 : 1;
