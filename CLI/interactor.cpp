@@ -281,7 +281,8 @@ Interactor::ElevationResult Interactor::check_and_elevate_if_needed()
 {
 #if defined(_WIN32)
     const auto* controller = find_current_controller();
-    if (!controller || !controller->permission_required || is_running_as_admin()) {
+    // An external IPC Provider owns the actual control channel, so the local controller's privilege flag does not apply.
+    if (ipc_ || !controller || !controller->permission_required || is_running_as_admin()) {
         return ElevationResult::NotNeeded;
     }
 
