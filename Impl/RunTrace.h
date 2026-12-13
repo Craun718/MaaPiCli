@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <filesystem>
+#include <system_error>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -29,8 +31,20 @@ public:
         if (error) {
             return false;
         }
-        directory_ = options_.directory / ("run-" + std::to_string(now));
-        if (!std::filesystem::create_directory(directory_, error)) {
+        // A run directory must be unique: retry with a suffix when the clock tick is reused.
+        bool created = false;
+        for (int suffix = 0; suffix < 1000 && !created; ++suffix) {
+            auto name = "run-" + std::to_string(now);
+            if (suffix > 0) {
+                name += "-" + std::to_string(suffix);
+            }
+            directory_ = options_.directory / name;
+            created = std::filesystem::create_directory(directory_, error);
+            if (error) {
+                return false;
+            }
+        }
+        if (!created) {
             return false;
         }
         events_.open(directory_ / "events.jsonl", std::ios::binary);
