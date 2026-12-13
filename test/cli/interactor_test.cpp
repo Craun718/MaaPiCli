@@ -388,6 +388,38 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
     run_saved(false, "configured-device");
     std::filesystem::remove(root / "fail-key");
     {
+        std::filesystem::remove(root / "monitor.pid");
+        std::filesystem::remove(root / "last-key");
+        Configurator config;
+        require(config.load(root, user), "load the HDC controller for the cancellation test");
+        auto runtime = config.generate_runtime();
+        require(runtime && runtime->task.size() == 1, "generate the tasks for cancellation");
+        if (runtime && runtime->task.size() == 1) {
+            auto queued = runtime->task.front();
+            queued.name = "queued";
+            queued.pipeline_override = json::object { { "PressKey", json::object { { "key", 3 } } } };
+            runtime->task.front().pipeline_override = json::object { { "PressKey", json::object { { "post_delay", 10000 } } } };
+            runtime->task.emplace_back(std::move(queued));
+            RunCancellation cancellation;
+            require(!cancellation.request(130), "an idle run must not accept a cancellation");
+            std::thread interrupt([&] {
+                using namespace std::chrono_literals;
+                const auto deadline = std::chrono::steady_clock::now() + 4s;
+                while (!std::filesystem::exists(root / "last-key") && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(10ms);
+                }
+                cancellation.request(130);
+                cancellation.request(143);
+            });
+            require(!Runner::run(*runtime, &cancellation), "cancelling an active run must return failure");
+            interrupt.join();
+            require(cancellation.exit_code() == 130, "the first cancellation must keep its exit code");
+            require(std::filesystem::exists(root / "last-key"), "the interrupted task should have started");
+            require(!std::filesystem::exists(root / "queued-key"), "the queued task should not send input");
+            require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after cancellation");
+        }
+    }
+    {
         StreamRedirector streams("1\n3\n" + hdc_path + "\n\n8\n");
         Interactor cli(user);
         require(cli.load(root) && cli.interact(), "the HDC target should allow switching to automatic serial selection");

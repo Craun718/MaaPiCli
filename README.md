@@ -83,6 +83,10 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 将 `library` 写为相对于入口 `interface.json` 的动态库路径，并随包提供与宿主平台及架构匹配的文件。可省略 `config`，此时动态库收到空 JSON 对象。
 选择控制器和预览配置只读取声明；运行任务时，MaaPiCli 加载选定项目的动态库，以当前进程的权限执行其代码。请仅运行来源可信的项目。
 
+## 取消运行
+
+任务开始提交后，按 Ctrl+C 可取消正在执行及排队的任务。CLI 会等待任务结束并关闭控制器，再以状态码 `130` 退出。POSIX 上也可发送 SIGTERM，退出码为 `143`。
+
 ## HarmonyOS 与 Windows 子桌面
 
 这两项是 MaaPiCli 的本地目标选项，不新增 ProjectInterface 控制器类型，也不改变项目原有 ADB 或 Win32 的默认行为。

@@ -1,10 +1,12 @@
 #include "ProjectInterface/Runner.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -549,6 +551,17 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
 
 bool Runner::run(const RuntimeParam& param)
 {
+    return run(param, nullptr);
+}
+
+bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
+{
+    OnScopeLeave([&]() {
+        if (cancellation) {
+            int expected = RunCancellation::active;
+            cancellation->state_.compare_exchange_strong(expected, 0);
+        }
+    });
     const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
     if (p_adb_param && !p_adb_param->harmonyos) {
         constexpr std::string_view whitespace = " \t\r\n\v\f";
@@ -845,7 +858,14 @@ bool Runner::run(const RuntimeParam& param)
 
     bool all_succeeded = true;
     std::vector<MaaTaskId> task_ids;
+    task_ids.reserve(param.task.size());
+    if (cancellation) {
+        cancellation->state_.store(RunCancellation::active);
+    }
     for (const auto& task : param.task) {
+        if (cancellation && cancellation->exit_code()) {
+            break;
+        }
         const std::string pipeline_override = task.pipeline_override.dumps();
         const auto tid = MaaTaskerPostTask(tasker_handle, task.entry.c_str(), pipeline_override.c_str());
         if (tid == MaaInvalidId) {
@@ -856,7 +876,21 @@ bool Runner::run(const RuntimeParam& param)
         task_ids.emplace_back(tid);
     }
 
+    bool stop_requested = false;
+    MaaTaskId stop_id = MaaInvalidId;
     for (size_t i = 0; i < task_ids.size(); ++i) {
+        while (cancellation && !stop_requested) {
+            if (cancellation->exit_code()) {
+                stop_requested = true;
+                stop_id = MaaTaskerPostStop(tasker_handle);
+                break;
+            }
+            const auto status = MaaTaskerStatus(tasker_handle, task_ids[i]);
+            if (status != MaaStatus_Pending && status != MaaStatus_Running) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
         const auto status = MaaTaskerWait(tasker_handle, task_ids[i]);
         if (status != MaaStatus_Succeeded) {
             LogError << (status == MaaStatus_Cancelled ? "Task cancelled" : "Task failed") << VAR(param.task[i].name) << VAR(status);
@@ -864,12 +898,16 @@ bool Runner::run(const RuntimeParam& param)
         }
     }
 
+    if (stop_id != MaaInvalidId) {
+        MaaTaskerWait(tasker_handle, stop_id);
+    }
+
     for (auto* agent : agents) {
         MaaAgentClientDisconnect(agent);
         MaaAgentClientDestroy(agent);
     }
 
-    return all_succeeded;
+    return all_succeeded && (!cancellation || !cancellation->exit_code());
 }
 
 bool Runner::run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks)

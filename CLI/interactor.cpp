@@ -210,8 +210,9 @@ const MAA_PROJECT_INTERFACE_NS::Configuration::Option*
 }
 } // namespace
 
-Interactor::Interactor(std::filesystem::path user_path)
+Interactor::Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation)
     : user_path_(std::filesystem::absolute(user_path))
+    , cancellation_(cancellation)
 {
     LogDebug << VAR(user_path_);
 }
@@ -369,8 +370,12 @@ bool Interactor::run()
         }
     }
 
-    bool ret = Runner::run(runtime.value());
+    const bool ret = Runner::run(runtime.value(), cancellation_);
 
+    if (cancellation_ && cancellation_->exit_code()) {
+        std::cout << "### Tasks cancelled ###\n\n";
+        return false;
+    }
     if (!ret) {
         std::cout << "### Failed to run tasks ###\n\n";
     }
@@ -700,6 +705,9 @@ Interactor::ActionStatus Interactor::interact_once()
         return action_status(delete_task());
     case 7: {
         const bool completed = run();
+        if (cancellation_ && cancellation_->exit_code()) {
+            return ActionStatus::Exit;
+        }
         if (!mpause()) {
             return ActionStatus::Aborted;
         }

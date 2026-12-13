@@ -1,11 +1,12 @@
 #pragma once
 
 #include "ProjectInterface/Configurator.h"
+#include "ProjectInterface/Runner.h"
 
 class Interactor
 {
 public:
-    explicit Interactor(std::filesystem::path user_path);
+    explicit Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation = nullptr);
 
     bool load(const std::filesystem::path& resource_path);
     void print_config();
@@ -126,5 +127,6 @@ private:
 private:
     MAA_PROJECT_INTERFACE_NS::Configurator config_;
     std::filesystem::path user_path_;
+    MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation_;
     bool input_aborted_ = false;
 };

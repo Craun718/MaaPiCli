@@ -73,6 +73,11 @@ int fake_hdc(int argc, Char* argv[])
         std::this_thread::sleep_for(50s);
         return 0;
     }
+    if (matches(4, "uitest uiInput keyEvent 1")) {
+        std::ofstream(root / "queued-key").put('\n');
+        std::cout << "No Error\n";
+        return 0;
+    }
     if (matches(4, "uitest uiInput keyEvent 2")) {
         if (!wait_for_monitor(pid_file)) {
             return 1;
