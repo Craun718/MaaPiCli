@@ -1,5 +1,7 @@
 #include "CLI/TextFile.h"
 #include "CLI/interactor.h"
+#include "Impl/AdbConfig.h"
+#include "MaaFramework/MaaAPI.h"
 
 #include "MaaUtils/Platform.h"
 #include "ProjectInterface/Configurator.h"
@@ -183,10 +185,29 @@ void test_win32_bind_later()
     require(
         attached && std::get<RuntimeParam::Win32Param>(attached->controller_param).hwnd == &target,
         "saving should preserve the live HWND in memory");
+    require(
+        attached
+            && std::get<RuntimeParam::Win32Param>(attached->controller_param).screencap
+                   == (MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window),
+        "a selected window should allow binding another window or the desktop with default capture");
     Configurator restarted;
     require(
         restarted.load(root, user) && !restarted.configuration().win32.bind_later && !restarted.configuration().win32.hwnd,
         "a fresh process should reselect the window");
+
+    std::ofstream(root / "interface.json") << R"json({
+        "interface_version": 2,
+        "controller": [{"name":"win","type":"Win32","win32":{"screencap":"PrintWindow"}}],
+        "resource": [{"name":"default","path":["resource"]}],
+        "task": [{"name":"start","entry":"Start","default_check":true}]
+    })json";
+    require(restarted.load(root, user), "the explicit Win32 capture method should load");
+    restarted.configuration().win32.hwnd = &target;
+    const auto explicit_capture = restarted.generate_runtime();
+    require(
+        explicit_capture
+            && std::get<RuntimeParam::Win32Param>(explicit_capture->controller_param).screencap == MaaWin32ScreencapMethod_PrintWindow,
+        "an explicit capture method should stay selected when starting on a window");
     std::filesystem::remove_all(root);
 }
 
@@ -280,14 +301,101 @@ void test_legacy_device_targets()
     })");
     const auto parsed = legacy ? Parser::parse_config(*legacy) : std::nullopt;
     require(
-        parsed && !parsed->adb.harmonyos && parsed->adb.address == "127.0.0.1:5555" && !parsed->win32.child_session
+        parsed && !parsed->adb.harmonyos && !parsed->adb.modavd && parsed->adb.address == "127.0.0.1:5555" && !parsed->win32.child_session
             && parsed->win32.bind_later,
         "legacy configs without local target settings must keep ordinary ADB and Win32 behavior");
     if (legacy) {
         (*legacy)["adb"]["harmonyos"] = nullptr;
+        (*legacy)["adb"]["modavd"] = nullptr;
         const auto with_null = Parser::parse_config(*legacy);
-        require(with_null && !with_null->adb.harmonyos, "an explicit null HDC setting should also keep the ADB target");
+        require(with_null && !with_null->adb.harmonyos && !with_null->adb.modavd, "explicit null extras should keep the ADB target");
+        (*legacy)["adb"]["modavd"] = json::object { { "path", "ModAVD" }, { "console_port", 65536 } };
+        require(!Parser::parse_config(*legacy), "reject a saved ModAVD port outside the valid range");
+        (*legacy)["adb"]["modavd"]["console_port"] = 5554;
+        require(Parser::parse_config(*legacy).has_value(), "accept a valid ModAVD target by itself");
+        (*legacy)["adb"]["harmonyos"] = json::object { { "hdc_path", "hdc" }, { "serial", "" } };
+        require(!Parser::parse_config(*legacy), "reject selecting HDC and ModAVD in the same saved ADB target");
     }
+}
+
+void test_manual_modavd()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    const auto root = unique_temp_directory();
+    const auto user = root / "user";
+    const auto config_path = user / "config/maa_pi_config.json";
+    const auto install_path = MaaNS::path_to_utf8_string(root / "ModAVD install");
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "interface.json") << R"({
+        "interface_version":2,
+        "controller":[{"name":"mobile","type":"Adb"}],
+        "resource":[{"name":"default","path":["resource"]}],
+        "task":[{"name":"key","entry":"PressKey","default_check":true}]
+    })";
+    {
+        StreamRedirector streams("4\nadb\n127.0.0.1:5555\n" + install_path + "\n0\n65536\n65535\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "configure ModAVD manually");
+        require(streams.output().str().find("console port 65535") != std::string::npos, "show the saved ModAVD target");
+    }
+    Configurator configurator;
+    require(configurator.load(root, user) && configurator.check_configuration(), "reload the saved ModAVD target");
+    const auto runtime = configurator.generate_runtime();
+    const auto* adb = runtime ? std::get_if<RuntimeParam::AdbParam>(&runtime->controller_param) : nullptr;
+    const Configuration::ModAVDDevice expected { install_path, 65535 };
+    require(adb && adb->modavd == expected, "pass the saved ModAVD target to the runner");
+    if (adb && adb->modavd) {
+        for (bool detected : { false, true }) {
+            auto effective = *adb;
+            if (detected) {
+                effective.config = R"({"discovered":true,"extras":{"modavd":{"path":"old","console_port":5556},"other":true}})";
+            }
+            require(apply_modavd_config(effective, *adb->modavd), "apply explicit ModAVD extras with or without detection");
+            const auto extras = json::parse(effective.config);
+            require(
+                extras && extras->get("extras", "modavd", "enable", false)
+                    && extras->get("extras", "modavd", "path", std::string { }) == install_path
+                    && extras->get("extras", "modavd", "console_port", 0) == 65535,
+                "use manual ModAVD values in framework JSON");
+            require(
+                !detected || (extras && extras->get("discovered", false) && extras->get("extras", "other", false)),
+                "preserve unrelated detected settings");
+            require(
+                (effective.screencap & MaaAdbScreencapMethod_EmulatorExtras) && (effective.input & MaaAdbInputMethod_EmulatorExtras),
+                "enable emulator screenshot and input methods");
+        }
+    }
+    {
+        StreamRedirector streams("1\n4\nnew-adb\nnew-address\n" + install_path + "\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "EOF cancels the ModAVD edit");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && saved->adb.modavd == expected && saved->adb.adb_path == "adb", "EOF preserves the previous complete target");
+    }
+    {
+        StreamRedirector streams("1\n2\nadb\n127.0.0.1:5555\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "switch from ModAVD to ordinary ADB");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && !saved->adb.modavd && !saved->adb.harmonyos, "switching to ADB clears extras");
+    }
+    {
+        StreamRedirector streams("1\n4\nadb\n127.0.0.1:5555\n" + install_path + "\n5554\n1\n3\n\n\n8\n");
+        Interactor cli(user);
+        require(cli.load(root) && cli.interact(), "switch from ModAVD to HDC");
+        const auto saved = Parser::parse_config(config_path);
+        require(saved && !saved->adb.modavd && saved->adb.harmonyos, "switching to HDC clears extras");
+    }
+    std::filesystem::remove_all(root);
+}
+
+bool wait_for_file(const std::filesystem::path& path, std::chrono::seconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!std::filesystem::exists(path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return std::filesystem::exists(path);
 }
 
 bool monitor_exited(const std::filesystem::path& pid_file)
@@ -365,10 +473,101 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
         require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after the run");
     };
     run_saved(true, "configured-device");
+    {
+        std::filesystem::remove(root / "last-key");
+        std::filesystem::remove(root / "monitor.pid");
+        bool available = false;
+        if (Runner::supports_wechat_ocr()) {
+            auto* resource = MaaResourceCreate();
+            require(resource != nullptr, "create an empty resource to probe WeChatOCR availability");
+            if (resource) {
+                char options[] = "{}";
+                available = MaaResourceSetOption(resource, MaaResOption_WeChatOCR, options, sizeof(options) - 1);
+                MaaResourceDestroy(resource);
+            }
+        }
+        StreamRedirector streams;
+        Interactor cli(user, nullptr, true);
+        require(cli.load(root) && cli.run() == available, "an explicit WeChatOCR run requires an available runtime");
+        require(std::filesystem::exists(root / "last-key") == available, "WeChatOCR failure must stop before running tasks");
+        require(
+            available ? monitor_exited(root / "monitor.pid") : !std::filesystem::exists(root / "monitor.pid"),
+            "the HDC monitor must be absent after a WeChatOCR run or preflight failure");
+    }
     require(!std::filesystem::exists(root / "listed-targets"), "an explicit serial should not trigger device discovery");
     std::ofstream(root / "fail-key").put('\n');
     run_saved(false, "configured-device");
     std::filesystem::remove(root / "fail-key");
+    {
+        std::filesystem::remove(root / "monitor.pid");
+        std::filesystem::remove(root / "last-key");
+        std::ofstream(root / "hold-connect").put('\n');
+        Configurator config;
+        require(config.load(root, user), "load the HDC controller for startup cancellation");
+        auto runtime = config.generate_runtime();
+        require(runtime.has_value(), "generate the runtime for startup cancellation");
+        if (runtime) {
+            RunCancellation cancellation;
+            bool connecting = false;
+            bool accepted = false;
+            std::thread interrupt([&] {
+                connecting = wait_for_file(root / "connecting", std::chrono::seconds(8));
+                if (connecting) {
+                    accepted = cancellation.request(130);
+                }
+                std::ofstream(root / "release-connect").put('\n');
+            });
+            const bool completed = Runner::run(*runtime, &cancellation);
+            interrupt.join();
+            require(connecting && accepted, "cancellation must be accepted while the controller connects");
+            require(!completed && cancellation.exit_code() == 130, "the cancelled startup must report its exit code");
+            require(!std::filesystem::exists(root / "last-key"), "a cancelled startup must not run tasks");
+            require(
+                !std::filesystem::exists(root / "monitor.pid") || monitor_exited(root / "monitor.pid"),
+                "a cancelled startup must release any HDC monitor");
+        }
+        std::filesystem::remove(root / "hold-connect");
+    }
+    {
+        std::filesystem::remove(root / "monitor.pid");
+        std::filesystem::remove(root / "last-key");
+        Configurator config;
+        require(config.load(root, user), "load the HDC controller for the cancellation test");
+        auto runtime = config.generate_runtime();
+        require(runtime && runtime->task.size() == 1, "generate the tasks for cancellation");
+        if (runtime && runtime->task.size() == 1) {
+            auto queued = runtime->task.front();
+            queued.name = "queued";
+            queued.pipeline_override = json::object { { "PressKey", json::object { { "key", 3 } } } };
+            runtime->task.front().pipeline_override = json::object { { "PressKey", json::object { { "post_delay", 10000 } } } };
+            runtime->task.emplace_back(std::move(queued));
+            RunCancellation cancellation;
+            require(!cancellation.request(130), "an idle run must not accept a cancellation");
+            bool task_started = false;
+            bool invalid_rejected = false;
+            std::thread interrupt([&] {
+                task_started = wait_for_file(root / "last-key", std::chrono::seconds(8));
+                if (!task_started) {
+                    return;
+                }
+                const bool zero_rejected = !cancellation.request(0);
+                const bool negative_rejected = !cancellation.request(-2);
+                invalid_rejected = zero_rejected && negative_rejected;
+                cancellation.request(130);
+                cancellation.request(143);
+            });
+            const bool completed = Runner::run(*runtime, &cancellation);
+            interrupt.join();
+            require(task_started, "the task must reach its first key event before testing cancellation");
+            if (task_started) {
+                require(invalid_rejected, "non-positive exit codes must not consume an active cancellation");
+                require(!completed, "cancelling an active run must return failure");
+                require(cancellation.exit_code() == 130, "the first cancellation must keep its exit code");
+            }
+            require(!std::filesystem::exists(root / "queued-key"), "the queued task should not send input");
+            require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after cancellation");
+        }
+    }
     {
         StreamRedirector streams("1\n3\n" + hdc_path + "\n\n8\n");
         Interactor cli(user);
@@ -902,7 +1101,9 @@ bool remove_configuration_acl(const std::filesystem::path& path)
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::string_view(argv[1]) == "--device-targets") {
+        test_win32_bind_later();
         test_legacy_device_targets();
+        test_manual_modavd();
         test_win32_child_desktop();
         test_hdc_device_target(std::filesystem::path(argv[2]));
         return failures == 0 ? 0 : 1;

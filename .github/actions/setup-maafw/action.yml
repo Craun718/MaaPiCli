@@ -118,7 +118,11 @@ runs:
                 "https://github.com/$REPOSITORY/releases/download/$VERSION/$asset"
               rm -rf "$GITHUB_WORKSPACE/maafw-prefix"
               mkdir -p "$GITHUB_WORKSPACE/maafw-prefix"
-              unzip -q "$archive" -d "$GITHUB_WORKSPACE/maafw-prefix"
+              if [[ "$RUNNER_OS" == Windows ]]; then
+                  python -m zipfile -e "$archive" "$GITHUB_WORKSPACE/maafw-prefix"
+              else
+                  unzip -q "$archive" -d "$GITHUB_WORKSPACE/maafw-prefix"
+              fi
 
         - name: Cache MaaDeps
           id: cache-maadeps
