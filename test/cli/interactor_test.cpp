@@ -311,6 +311,9 @@ void test_external_ipc_target()
         require(interactor.load(project) && interactor.interact(), "IPC setup should not ask for a local ADB device");
         require(redirector.output().str().find("External IPC Provider") != std::string::npos, "the preview should show the IPC target");
         require(!interactor.run(), "an invalid IPC endpoint must fail without falling back to ADB");
+        require(
+            redirector.output().str().find("External IPC Provider connection failed") != std::string::npos,
+            "the failure must come from the IPC controller path, not a local ADB fallback");
         require(redirector.output().str().find("ipc-test-credential") == std::string::npos, "the preview must not expose the credential");
     }
 

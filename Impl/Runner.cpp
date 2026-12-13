@@ -622,6 +622,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         controller_handle = MaaIpcControllerCreate(ipc->connection.c_str());
         if (!controller_handle) {
             LogError << "Could not create the IPC controller. Check the Provider connection file and installed control units.";
+            std::cout << "External IPC Provider connection failed: could not create the IPC controller.\n";
             return false;
         }
     }
@@ -887,6 +888,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
         if (param.ipc && std::chrono::steady_clock::now() >= connect_deadline) {
             LogError << "Timed out waiting for the IPC Provider handshake. Check that the Provider is running and the connection file is current.";
+            std::cout << "External IPC Provider connection failed: handshake timed out.\n";
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -896,6 +898,9 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     }
     if (connection_status != MaaStatus_Succeeded) {
         LogError << "Failed to connect controller";
+        if (param.ipc) {
+            std::cout << "External IPC Provider connection failed: handshake did not complete.\n";
+        }
         if (saved_adb_target_not_detected) {
             LogError
                 << "The saved ADB target was not detected and could not be reached. Re-select the device or check its ADB path and address."
