@@ -289,6 +289,42 @@ void test_win32_child_desktop()
     std::filesystem::remove_all(root);
 }
 
+void test_external_ipc_target()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    const auto root = unique_temp_directory();
+    const auto project = root / "project";
+    const auto user = root / "user";
+    std::filesystem::create_directories(project);
+    std::ofstream(project / "interface.json") << R"({
+        "interface_version":2,
+        "controller":[{"name":"device","type":"Adb"}],
+        "resource":[{"name":"default","path":["resource"]}],
+        "task":[{"name":"run","entry":"Run","default_check":true}]
+    })";
+
+    const RuntimeParam::IpcParam ipc { R"({"endpoint":"invalid","token":"ipc-test-credential"})" };
+    {
+        StreamRedirector redirector("8\n");
+        Interactor interactor(user, nullptr, false, ipc);
+        require(interactor.load(project) && interactor.interact(), "IPC setup should not ask for a local ADB device");
+        require(redirector.output().str().find("External IPC Provider") != std::string::npos, "the preview should show the IPC target");
+        require(!interactor.run(), "an invalid IPC endpoint must fail without falling back to ADB");
+        require(redirector.output().str().find("ipc-test-credential") == std::string::npos, "the preview must not expose the credential");
+    }
+
+    const auto saved = json::open(user / "config" / "maa_pi_config.json");
+    require(saved && saved->dumps().find("ipc-test-credential") == std::string::npos, "the IPC credential must not be saved");
+    Configurator configurator;
+    require(configurator.load(project, user) && configurator.check_configuration(), "the saved project should reload");
+    const auto runtime = configurator.generate_runtime(&ipc);
+    const auto* target = runtime ? std::get_if<RuntimeParam::IpcParam>(&runtime->controller_param) : nullptr;
+    require(
+        target && target->connection == ipc.connection && runtime->task.size() == 1,
+        "the runtime should retain PI tasks with the IPC target");
+    std::filesystem::remove_all(root);
+}
+
 void test_legacy_device_targets()
 {
     using namespace MAA_PROJECT_INTERFACE_NS;
@@ -1103,6 +1139,7 @@ int main(int argc, char** argv)
     if (argc == 3 && std::string_view(argv[1]) == "--device-targets") {
         test_win32_bind_later();
         test_legacy_device_targets();
+        test_external_ipc_target();
         test_manual_modavd();
         test_win32_child_desktop();
         test_hdc_device_target(std::filesystem::path(argv[2]));

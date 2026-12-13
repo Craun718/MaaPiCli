@@ -27,6 +27,7 @@ public:
         std::vector<std::string> resolved);
 
     std::optional<RuntimeParam> generate_runtime() const;
+    std::optional<RuntimeParam> generate_runtime(const RuntimeParam::IpcParam* ipc) const;
 
     const auto& interface_data() const { return data_; }
 

@@ -1,5 +1,6 @@
 #include <csignal>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <string_view>
 
@@ -70,10 +71,27 @@ int main(int argc, char** argv)
 
     bool directly = false;
     bool wechat_ocr = false;
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         directly |= arg == "-d";
         wechat_ocr |= arg == "--wechat-ocr";
+        if (arg == "--ipc-connection-file") {
+            if (ipc || i + 1 == argc || std::string_view(argv[i + 1]).starts_with("-")) {
+                std::cerr << "Specify one file after --ipc-connection-file.\n";
+                return 1;
+            }
+            std::ifstream file(std::filesystem::path(argv[++i]), std::ios::binary);
+            constexpr std::size_t max_connection_size = 16 * 1024;
+            std::string connection(max_connection_size + 1, '\0');
+            file.read(connection.data(), connection.size());
+            connection.resize(static_cast<std::size_t>(file.gcount()));
+            if (!file.eof() || file.bad() || connection.empty() || connection.find('\0') != std::string::npos) {
+                std::cerr << "Could not read a valid IPC connection file (maximum 16 KiB).\n";
+                return 1;
+            }
+            ipc = MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam { std::move(connection) };
+        }
     }
     if (wechat_ocr && !MAA_PROJECT_INTERFACE_NS::Runner::supports_wechat_ocr()) {
         std::cerr << "--wechat-ocr is only supported on Windows x64 and Linux x64.\n";
@@ -85,7 +103,7 @@ int main(int argc, char** argv)
 
     MaaToolkitConfigInitOption(user_path.c_str(), "{}");
 
-    Interactor interactor(user_path, &cancellation, wechat_ocr);
+    Interactor interactor(user_path, &cancellation, wechat_ocr, std::move(ipc));
 
     if (!interactor.load(resource_path)) {
         return -1;

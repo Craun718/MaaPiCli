@@ -698,6 +698,11 @@ struct RuntimeParam
         std::optional<Configuration::ModAVDDevice> modavd;
     };
 
+    struct IpcParam
+    {
+        std::string connection; // Runtime credential. Never serialize or log it.
+    };
+
     struct CustomParam
     {
         std::string library;
@@ -777,8 +782,9 @@ struct RuntimeParam
         std::filesystem::path cwd;
     };
 
-    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam, CustomParam>
-        controller_param;
+    std::
+        variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam, CustomParam, IpcParam>
+            controller_param;
     std::vector<std::filesystem::path> resource_path;
     size_t primary_resource_count = 0; // resource.path 加载数量，加载完成后、附加资源前校验 hash
     std::string resource_hash;

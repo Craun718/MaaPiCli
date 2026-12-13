@@ -617,7 +617,14 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
 #endif
     MaaController* controller_handle = nullptr;
     bool saved_adb_target_not_detected = false;
-    if (p_adb_param) {
+    if (const auto* ipc = std::get_if<RuntimeParam::IpcParam>(&param.controller_param)) {
+        controller_handle = MaaIpcControllerCreate(ipc->connection.c_str());
+        if (!controller_handle) {
+            LogError << "Could not create the IPC controller. Check the Provider connection file and installed control units.";
+            return false;
+        }
+    }
+    else if (p_adb_param) {
         if (const auto& device = p_adb_param->harmonyos) {
             controller_handle = MaaHarmonyOSControllerCreate(
                 device->hdc_path.c_str(),

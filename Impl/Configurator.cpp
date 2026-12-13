@@ -1698,6 +1698,11 @@ std::optional<bool> Configurator::update_welcome_snapshots(
 
 std::optional<RuntimeParam> Configurator::generate_runtime() const
 {
+    return generate_runtime(nullptr);
+}
+
+std::optional<RuntimeParam> Configurator::generate_runtime(const RuntimeParam::IpcParam* ipc) const
+{
     RuntimeParam runtime;
 
     auto resource_iter = std::ranges::find_if(data_.resource, [&](const auto& resource) { return resource.name == config_.resource; });
@@ -1751,186 +1756,191 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         return std::nullopt;
     }
 
-    switch (controller.type) {
-    case InterfaceData::Controller::Type::Adb: {
-        if (config_.adb.harmonyos) {
-            runtime.controller_param = RuntimeParam::AdbParam { .harmonyos = config_.adb.harmonyos };
-            break;
-        }
-        RuntimeParam::AdbParam adb;
+    if (ipc) {
+        runtime.controller_param = *ipc;
+    }
+    else {
+        switch (controller.type) {
+        case InterfaceData::Controller::Type::Adb: {
+            if (config_.adb.harmonyos) {
+                runtime.controller_param = RuntimeParam::AdbParam { .harmonyos = config_.adb.harmonyos };
+                break;
+            }
+            RuntimeParam::AdbParam adb;
 
-        adb.name = config_.adb.name;
-        adb.adb_path = config_.adb.adb_path;
-        adb.address = config_.adb.address;
-        adb.modavd = config_.adb.modavd;
-        adb.agent_path = MaaNS::path_to_utf8_string(resource_dir_ / "MaaAgentBinary");
+            adb.name = config_.adb.name;
+            adb.adb_path = config_.adb.adb_path;
+            adb.address = config_.adb.address;
+            adb.modavd = config_.adb.modavd;
+            adb.agent_path = MaaNS::path_to_utf8_string(resource_dir_ / "MaaAgentBinary");
 
-        runtime.controller_param = std::move(adb);
-    } break;
+            runtime.controller_param = std::move(adb);
+        } break;
 
-    case InterfaceData::Controller::Type::Custom: {
-        const auto& custom = controller.custom.value();
-        runtime.controller_param = RuntimeParam::CustomParam {
-            MaaNS::path_to_utf8_string(resource_dir_ / MaaNS::path(custom.library)),
-            custom.config.dumps(),
-        };
-    } break;
+        case InterfaceData::Controller::Type::Custom: {
+            const auto& custom = controller.custom.value();
+            runtime.controller_param = RuntimeParam::CustomParam {
+                MaaNS::path_to_utf8_string(resource_dir_ / MaaNS::path(custom.library)),
+                custom.config.dumps(),
+            };
+        } break;
 
-    case InterfaceData::Controller::Type::IOS: {
-        RuntimeParam::IOSParam ios;
-        ios.udid = config_.ios.udid.empty() ? controller.ios.udid : config_.ios.udid;
-        const auto& connection = config_.ios.connection.empty() ? controller.ios.connection : config_.ios.connection;
-        if (connection.empty() || connection == "Auto") {
-            ios.connection = MaaIOSConnectionMethod_Auto;
-        }
-        else if (connection == "USB") {
-            ios.connection = MaaIOSConnectionMethod_USB;
-        }
-        else if (connection == "WiFi") {
-            ios.connection = MaaIOSConnectionMethod_WiFi;
-        }
-        else {
-            LogError << "Invalid iOS connection method" << VAR(connection);
-            return std::nullopt;
-        }
-        auto options = controller.ios.config;
-        for (const auto& [key, value] : config_.ios.config) {
-            options[key] = value;
-        }
-        if (ios.connection == MaaIOSConnectionMethod_USB) {
-            options.erase("wifi_address");
-        }
-        ios.config = json::value(std::move(options)).to_string();
-        if (ios.udid.empty()) {
-            LogError << "iOS device UDID is empty";
-            return std::nullopt;
-        }
-        const auto& screencap = config_.ios.screencap.empty() ? controller.ios.screencap : config_.ios.screencap;
-        if (!screencap.empty()) {
-            ios.screencap = parse_ios_screencap_method(screencap);
-            if (ios.screencap == MaaIOSScreencapMethod_None) {
-                LogError << "Invalid iOS screencap method" << VAR(screencap);
+        case InterfaceData::Controller::Type::IOS: {
+            RuntimeParam::IOSParam ios;
+            ios.udid = config_.ios.udid.empty() ? controller.ios.udid : config_.ios.udid;
+            const auto& connection = config_.ios.connection.empty() ? controller.ios.connection : config_.ios.connection;
+            if (connection.empty() || connection == "Auto") {
+                ios.connection = MaaIOSConnectionMethod_Auto;
+            }
+            else if (connection == "USB") {
+                ios.connection = MaaIOSConnectionMethod_USB;
+            }
+            else if (connection == "WiFi") {
+                ios.connection = MaaIOSConnectionMethod_WiFi;
+            }
+            else {
+                LogError << "Invalid iOS connection method" << VAR(connection);
                 return std::nullopt;
             }
-        }
-        runtime.controller_param = std::move(ios);
-    } break;
+            auto options = controller.ios.config;
+            for (const auto& [key, value] : config_.ios.config) {
+                options[key] = value;
+            }
+            if (ios.connection == MaaIOSConnectionMethod_USB) {
+                options.erase("wifi_address");
+            }
+            ios.config = json::value(std::move(options)).to_string();
+            if (ios.udid.empty()) {
+                LogError << "iOS device UDID is empty";
+                return std::nullopt;
+            }
+            const auto& screencap = config_.ios.screencap.empty() ? controller.ios.screencap : config_.ios.screencap;
+            if (!screencap.empty()) {
+                ios.screencap = parse_ios_screencap_method(screencap);
+                if (ios.screencap == MaaIOSScreencapMethod_None) {
+                    LogError << "Invalid iOS screencap method" << VAR(screencap);
+                    return std::nullopt;
+                }
+            }
+            runtime.controller_param = std::move(ios);
+        } break;
 
-    case InterfaceData::Controller::Type::Win32: {
-        if (config_.win32.child_session) {
-            runtime.controller_param = RuntimeParam::Win32Param { .child_session = true };
-            break;
-        }
-        RuntimeParam::Win32Param win32;
+        case InterfaceData::Controller::Type::Win32: {
+            if (config_.win32.child_session) {
+                runtime.controller_param = RuntimeParam::Win32Param { .child_session = true };
+                break;
+            }
+            RuntimeParam::Win32Param win32;
 
-        win32.hwnd = config_.win32.bind_later ? nullptr : config_.win32.hwnd;
+            win32.hwnd = config_.win32.bind_later ? nullptr : config_.win32.hwnd;
 
-        // v2: parse from config, use default if not specified or invalid
-        if (!controller.win32.screencap.empty()) {
-            win32.screencap = parse_win32_screencap_method(controller.win32.screencap);
-        }
-        if (win32.screencap == MaaWin32ScreencapMethod_None) {
-            win32.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window;
-        }
+            // v2: parse from config, use default if not specified or invalid
+            if (!controller.win32.screencap.empty()) {
+                win32.screencap = parse_win32_screencap_method(controller.win32.screencap);
+            }
+            if (win32.screencap == MaaWin32ScreencapMethod_None) {
+                win32.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window;
+            }
 
-        if (!controller.win32.mouse.empty()) {
-            win32.mouse = parse_win32_input_method(controller.win32.mouse);
-        }
-        if (win32.mouse == MaaWin32InputMethod_None) {
-            win32.mouse = MaaWin32InputMethod_Seize;
-        }
+            if (!controller.win32.mouse.empty()) {
+                win32.mouse = parse_win32_input_method(controller.win32.mouse);
+            }
+            if (win32.mouse == MaaWin32InputMethod_None) {
+                win32.mouse = MaaWin32InputMethod_Seize;
+            }
 
-        if (!controller.win32.keyboard.empty()) {
-            win32.keyboard = parse_win32_input_method(controller.win32.keyboard);
-        }
-        if (win32.keyboard == MaaWin32InputMethod_None) {
-            win32.keyboard = MaaWin32InputMethod_Seize;
-        }
+            if (!controller.win32.keyboard.empty()) {
+                win32.keyboard = parse_win32_input_method(controller.win32.keyboard);
+            }
+            if (win32.keyboard == MaaWin32InputMethod_None) {
+                win32.keyboard = MaaWin32InputMethod_Seize;
+            }
 
-        runtime.controller_param = std::move(win32);
-    } break;
+            runtime.controller_param = std::move(win32);
+        } break;
 
-    case InterfaceData::Controller::Type::MacOS: {
-        RuntimeParam::MacOSParam macos;
+        case InterfaceData::Controller::Type::MacOS: {
+            RuntimeParam::MacOSParam macos;
 
-        macos.window_id = config_.macos.window_id;
+            macos.window_id = config_.macos.window_id;
 
-        // v2: parse from config, use default if not specified or invalid
-        if (!controller.macos.screencap.empty()) {
-            macos.screencap = parse_macos_screencap_method(controller.macos.screencap);
-        }
-        if (macos.screencap == MaaMacOSScreencapMethod_None) {
-            macos.screencap = MaaMacOSScreencapMethod_ScreenCaptureKit;
-        }
+            // v2: parse from config, use default if not specified or invalid
+            if (!controller.macos.screencap.empty()) {
+                macos.screencap = parse_macos_screencap_method(controller.macos.screencap);
+            }
+            if (macos.screencap == MaaMacOSScreencapMethod_None) {
+                macos.screencap = MaaMacOSScreencapMethod_ScreenCaptureKit;
+            }
 
-        macos.input = MaaPiCliMacOSInput::resolve(controller.macos.input, config_.macos.input).value;
+            macos.input = MaaPiCliMacOSInput::resolve(controller.macos.input, config_.macos.input).value;
 
-        runtime.controller_param = std::move(macos);
-    } break;
+            runtime.controller_param = std::move(macos);
+        } break;
 
-    case InterfaceData::Controller::Type::PlayCover: {
-        RuntimeParam::PlayCoverParam playcover;
+        case InterfaceData::Controller::Type::PlayCover: {
+            RuntimeParam::PlayCoverParam playcover;
 
-        playcover.address = config_.playcover.address;
-        playcover.uuid = controller.playcover.resolved_uuid();
+            playcover.address = config_.playcover.address;
+            playcover.uuid = controller.playcover.resolved_uuid();
 
-        if (playcover.address.empty()) {
-            LogError << "PlayCover address is empty";
+            if (playcover.address.empty()) {
+                LogError << "PlayCover address is empty";
+                return std::nullopt;
+            }
+
+            runtime.controller_param = std::move(playcover);
+        } break;
+
+        case InterfaceData::Controller::Type::Gamepad: {
+            RuntimeParam::GamepadParam gamepad;
+
+            gamepad.hwnd = config_.gamepad.hwnd;
+            gamepad.gamepad_type =
+                parse_gamepad_type(config_.gamepad.gamepad_type.empty() ? controller.gamepad.gamepad_type : config_.gamepad.gamepad_type);
+
+            if (!controller.gamepad.screencap.empty()) {
+                gamepad.screencap = parse_win32_screencap_method(controller.gamepad.screencap);
+            }
+            if (gamepad.screencap == MaaWin32ScreencapMethod_None && gamepad.hwnd != nullptr) {
+                gamepad.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup;
+            }
+
+            runtime.controller_param = std::move(gamepad);
+        } break;
+
+        case InterfaceData::Controller::Type::Linux: {
+            RuntimeParam::LinuxParam lnx;
+
+            lnx.use_win32_vk_code = controller.lnx.use_win32_vk_code;
+            lnx.pipewire_source = controller.lnx.pipewire_source.empty() ? "Gamescope" : controller.lnx.pipewire_source;
+
+            if (!controller.lnx.screencap.empty()) {
+                lnx.screencap = parse_linux_screencap_method(controller.lnx.screencap);
+            }
+            if (lnx.screencap == MaaLinuxScreencapMethod_None) {
+                lnx.screencap = MaaLinuxScreencapMethod_Wlr;
+            }
+
+            if (!controller.lnx.input.empty()) {
+                lnx.input = parse_linux_input_method(controller.lnx.input);
+            }
+            if (lnx.input == MaaLinuxInputMethod_None) {
+                lnx.input = MaaLinuxInputMethod_Wlr;
+            }
+
+            lnx.wlr_socket_path = config_.lnx.wlr_socket_path.empty() ? controller.lnx.wlr_socket_path : config_.lnx.wlr_socket_path;
+            lnx.uinput_screen_width = config_.lnx.uinput_screen_width;
+            lnx.uinput_screen_height = config_.lnx.uinput_screen_height;
+            lnx.eis_socket_path = config_.lnx.eis_socket_path;
+
+            runtime.controller_param = std::move(lnx);
+        } break;
+
+        default: {
+            LogError << "Unknown controller type" << VAR(controller.type);
             return std::nullopt;
         }
-
-        runtime.controller_param = std::move(playcover);
-    } break;
-
-    case InterfaceData::Controller::Type::Gamepad: {
-        RuntimeParam::GamepadParam gamepad;
-
-        gamepad.hwnd = config_.gamepad.hwnd;
-        gamepad.gamepad_type =
-            parse_gamepad_type(config_.gamepad.gamepad_type.empty() ? controller.gamepad.gamepad_type : config_.gamepad.gamepad_type);
-
-        if (!controller.gamepad.screencap.empty()) {
-            gamepad.screencap = parse_win32_screencap_method(controller.gamepad.screencap);
         }
-        if (gamepad.screencap == MaaWin32ScreencapMethod_None && gamepad.hwnd != nullptr) {
-            gamepad.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup;
-        }
-
-        runtime.controller_param = std::move(gamepad);
-    } break;
-
-    case InterfaceData::Controller::Type::Linux: {
-        RuntimeParam::LinuxParam lnx;
-
-        lnx.use_win32_vk_code = controller.lnx.use_win32_vk_code;
-        lnx.pipewire_source = controller.lnx.pipewire_source.empty() ? "Gamescope" : controller.lnx.pipewire_source;
-
-        if (!controller.lnx.screencap.empty()) {
-            lnx.screencap = parse_linux_screencap_method(controller.lnx.screencap);
-        }
-        if (lnx.screencap == MaaLinuxScreencapMethod_None) {
-            lnx.screencap = MaaLinuxScreencapMethod_Wlr;
-        }
-
-        if (!controller.lnx.input.empty()) {
-            lnx.input = parse_linux_input_method(controller.lnx.input);
-        }
-        if (lnx.input == MaaLinuxInputMethod_None) {
-            lnx.input = MaaLinuxInputMethod_Wlr;
-        }
-
-        lnx.wlr_socket_path = config_.lnx.wlr_socket_path.empty() ? controller.lnx.wlr_socket_path : config_.lnx.wlr_socket_path;
-        lnx.uinput_screen_width = config_.lnx.uinput_screen_width;
-        lnx.uinput_screen_height = config_.lnx.uinput_screen_height;
-        lnx.eis_socket_path = config_.lnx.eis_socket_path;
-
-        runtime.controller_param = std::move(lnx);
-    } break;
-
-    default: {
-        LogError << "Unknown controller type" << VAR(controller.type);
-        return std::nullopt;
-    }
     }
 
     // 设置分辨率配置

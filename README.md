@@ -97,6 +97,12 @@ Windows x64 和 Linux x64 可用 `MaaPiCli --wechat-ocr` 进入交互模式，�
 
 在项目的 `Adb` 设备菜单选择 **Manual ModAVD (ADB + EmulatorExtras)**，填写 ADB 程序路径、设备地址、ModAVD 安装目录和该实例的控制台端口。安装目录应包含 ModAVD 自带的 `extras` 库。CLI 会保存这些参数，并在运行时启用 ModAVD 截图和输入。若 Toolkit 同时发现该实例，手填的安装目录和端口优先。
 
+## 自行启动的 IPC Provider
+
+启动 Provider 后，将它生成的 UTF-8 JSON 连接串写入文件，运行 `MaaPiCli --ipc-connection-file /path/to/connection.json`，或加 `-d` 直接运行。文件最多 16 KiB，路径相对于启动 CLI 时的工作目录。连接串包含凭据，请限制文件访问权限。CLI 不将它写入项目配置。
+
+选中的 PI 控制器仍决定任务、资源、按键编码和截图尺寸。本次运行的截图和输入由 Provider 提供。请选择与 Provider 的键码及 Pipeline 兼容的 PI 控制器。Provider 由启动它的程序管理，运行结束时 CLI 断开控制器连接。
+
 ## HarmonyOS 与 Windows 子桌面
 
 这两项是 MaaPiCli 的本地目标选项，不新增 ProjectInterface 控制器类型，也不改变项目原有 ADB 或 Win32 的默认行为。

@@ -175,27 +175,22 @@ bool restart_self_as_admin()
         return false;
     }
 
-    // Preserve original command-line arguments (excluding argv[0], the executable path)
-    std::wstring combined_params;
-    int argc = 0;
-    LPWSTR cmd_line = GetCommandLineW();
-    LPWSTR* argv = nullptr;
-
-    if (cmd_line != nullptr) {
-        argv = CommandLineToArgvW(cmd_line, &argc);
-    }
-
-    if (argv != nullptr && argc > 1) {
-        for (int i = 1; i < argc; ++i) {
-            if (!combined_params.empty()) {
-                combined_params.push_back(L' ');
-            }
-            combined_params.append(argv[i]);
+    // Windows parses the executable name separately. Keep the original argument
+    // quoting so paths containing spaces survive the elevated restart.
+    const wchar_t* lpParameters = GetCommandLineW();
+    bool quoted = false;
+    while (*lpParameters) {
+        if (*lpParameters == L'"') {
+            quoted = !quoted;
         }
-        LocalFree(argv);
+        else if (!quoted && (*lpParameters == L' ' || *lpParameters == L'\t')) {
+            break;
+        }
+        ++lpParameters;
     }
-
-    const wchar_t* lpParameters = combined_params.empty() ? nullptr : combined_params.c_str();
+    while (*lpParameters == L' ' || *lpParameters == L'\t') {
+        ++lpParameters;
+    }
 
     const auto ret = reinterpret_cast<intptr_t>(ShellExecuteW(nullptr, L"runas", exe->c_str(), lpParameters, nullptr, SW_SHOWNORMAL));
     return ret > kShellExecuteSuccessThreshold;
@@ -210,10 +205,15 @@ const MAA_PROJECT_INTERFACE_NS::Configuration::Option*
 }
 } // namespace
 
-Interactor::Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation, bool wechat_ocr)
+Interactor::Interactor(
+    std::filesystem::path user_path,
+    MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation,
+    bool wechat_ocr,
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc)
     : user_path_(std::filesystem::absolute(user_path))
     , cancellation_(cancellation)
     , wechat_ocr_(wechat_ocr)
+    , ipc_(std::move(ipc))
 {
     LogDebug << VAR(user_path_);
 }
@@ -325,7 +325,7 @@ bool Interactor::run()
         return true;
     }
 
-    if (!check_validity()) {
+    if (!ipc_ && !check_validity()) {
         LogError << "Config is invalid";
         return false;
     }
@@ -341,18 +341,18 @@ bool Interactor::run()
     if (!ensure_pretask_options()) {
         return false;
     }
-    const bool is_macos = config_.configuration().controller.type == InterfaceData::Controller::Type::MacOS;
-    if (!is_macos && !save_config()) {
+    const bool needs_macos_window = !ipc_ && controller->type == InterfaceData::Controller::Type::MacOS;
+    if (!needs_macos_window && !save_config()) {
         return false;
     }
 
-    auto runtime = config_.generate_runtime();
+    auto runtime = config_.generate_runtime(ipc_ ? &*ipc_ : nullptr);
     if (!runtime) {
         LogError << "Failed to generate runtime";
         return false;
     }
 
-    if (is_macos) {
+    if (needs_macos_window) {
         if (!Runner::run_pretasks(runtime->pretask)) {
             return false;
         }
@@ -400,93 +400,98 @@ void Interactor::print_config()
     std::cout << "Controller:\n\n";
     std::cout << "\t" << MAA_NS::utf8_to_crt(config_.configuration().controller.name) << "\n";
 
-    switch (config_.configuration().controller.type) {
-    case InterfaceData::Controller::Type::Custom:
-        if (const auto* controller = find_current_controller(); controller && controller->custom) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\tLibrary: {}\n", MaaPiCliTerminal::sanitize(controller->custom->library)));
-        }
-        break;
-    case InterfaceData::Controller::Type::Adb:
-        if (const auto& hdc = config_.configuration().adb.harmonyos) {
+    if (ipc_) {
+        std::cout << "\t\tExternal IPC Provider\n";
+    }
+    else {
+        switch (config_.configuration().controller.type) {
+        case InterfaceData::Controller::Type::Custom:
+            if (const auto* controller = find_current_controller(); controller && controller->custom) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\tLibrary: {}\n", MaaPiCliTerminal::sanitize(controller->custom->library)));
+            }
+            break;
+        case InterfaceData::Controller::Type::Adb:
+            if (const auto& hdc = config_.configuration().adb.harmonyos) {
+                std::cout << MAA_NS::utf8_to_crt(
+                    std::format(
+                        "\t\tHDC: {} ({})\n",
+                        MaaPiCliTerminal::sanitize(hdc->hdc_path),
+                        hdc->serial.empty() ? "single device" : MaaPiCliTerminal::sanitize(hdc->serial)));
+                break;
+            }
+            std::cout << MAA_NS::utf8_to_crt(
+                std::format("\t\t{}\n\t\t{}\n", config_.configuration().adb.adb_path, config_.configuration().adb.address));
+            if (const auto& modavd = config_.configuration().adb.modavd) {
+                std::cout << MAA_NS::utf8_to_crt(
+                    std::format("\t\tModAVD: {} (console port {})\n", MaaPiCliTerminal::sanitize(modavd->path), modavd->console_port));
+            }
+            break;
+        case InterfaceData::Controller::Type::IOS: {
+            const auto& ios = config_.configuration().ios;
+            std::cout << MAA_NS::utf8_to_crt(
+                std::format("\t\tUDID: {}\n\t\tScreencap: {}\n", ios.udid.empty() ? "(not configured)" : ios.udid, ios.screencap));
+        } break;
+        case InterfaceData::Controller::Type::Win32:
+            if (config_.configuration().win32.child_session) {
+                std::cout << "\t\tWindows child desktop\n";
+            }
+            else if (config_.configuration().win32.bind_later) {
+                std::cout << "\t\tBind target in the pipeline\n";
+            }
+            else if (config_.configuration().win32.hwnd) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", format_win32_config(config_.configuration().win32)));
+            }
+            break;
+        case InterfaceData::Controller::Type::MacOS: {
+            const auto& macos = config_.configuration().macos;
+            const auto* controller = find_current_controller();
+            const auto input =
+                MaaPiCliMacOSInput::resolve(controller ? std::string_view(controller->macos.input) : std::string_view(), macos.input);
             std::cout << MAA_NS::utf8_to_crt(
                 std::format(
-                    "\t\tHDC: {} ({})\n",
-                    MaaPiCliTerminal::sanitize(hdc->hdc_path),
-                    hdc->serial.empty() ? "single device" : MaaPiCliTerminal::sanitize(hdc->serial)));
+                    "\t\tWindow ID: {}\n\t\tTitle: {}\n\t\tScreencap: {}\n\t\tInput: {}\n",
+                    macos.window_id,
+                    macos.title,
+                    macos.screencap,
+                    input.name));
+        } break;
+        case InterfaceData::Controller::Type::PlayCover: {
+            const auto& pc = config_.configuration().playcover;
+            if (const auto* controller = find_current_controller(); controller && !pc.address.empty()) {
+                const auto uuid = controller->playcover.resolved_uuid();
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n\t\t{}\n", pc.address, MaaPiCliTerminal::sanitize(uuid)));
+            }
+            if (!kPlayCoverSupported) {
+                std::cout << "\t\t(PlayCover is only available on macOS)\n";
+            }
+        } break;
+        case InterfaceData::Controller::Type::Gamepad: {
+            if (config_.configuration().gamepad.hwnd) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", format_gamepad_config(config_.configuration().gamepad)));
+            }
+            if (!kGamepadSupported) {
+                std::cout << "\t\t(Gamepad is only available on Windows)\n";
+            }
+        } break;
+        case InterfaceData::Controller::Type::Linux: {
+            const auto& lnx = config_.configuration().lnx;
+            if (!lnx.wlr_socket_path.empty()) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", lnx.wlr_socket_path));
+            }
+            if (lnx.uinput_screen_width != 0 || lnx.uinput_screen_height != 0) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\tUInput: {}x{}\n", lnx.uinput_screen_width, lnx.uinput_screen_height));
+            }
+            if (!lnx.eis_socket_path.empty()) {
+                std::cout << MAA_NS::utf8_to_crt(std::format("\t\tEIS: {}\n", lnx.eis_socket_path));
+            }
+            if (!kLinuxSupported) {
+                std::cout << "\t\t(Linux is only available on Linux)\n";
+            }
+        } break;
+        default:
+            LogError << "Unknown controller type" << VAR(config_.configuration().controller.type);
             break;
         }
-        std::cout << MAA_NS::utf8_to_crt(
-            std::format("\t\t{}\n\t\t{}\n", config_.configuration().adb.adb_path, config_.configuration().adb.address));
-        if (const auto& modavd = config_.configuration().adb.modavd) {
-            std::cout << MAA_NS::utf8_to_crt(
-                std::format("\t\tModAVD: {} (console port {})\n", MaaPiCliTerminal::sanitize(modavd->path), modavd->console_port));
-        }
-        break;
-    case InterfaceData::Controller::Type::IOS: {
-        const auto& ios = config_.configuration().ios;
-        std::cout << MAA_NS::utf8_to_crt(
-            std::format("\t\tUDID: {}\n\t\tScreencap: {}\n", ios.udid.empty() ? "(not configured)" : ios.udid, ios.screencap));
-    } break;
-    case InterfaceData::Controller::Type::Win32:
-        if (config_.configuration().win32.child_session) {
-            std::cout << "\t\tWindows child desktop\n";
-        }
-        else if (config_.configuration().win32.bind_later) {
-            std::cout << "\t\tBind target in the pipeline\n";
-        }
-        else if (config_.configuration().win32.hwnd) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", format_win32_config(config_.configuration().win32)));
-        }
-        break;
-    case InterfaceData::Controller::Type::MacOS: {
-        const auto& macos = config_.configuration().macos;
-        const auto* controller = find_current_controller();
-        const auto input =
-            MaaPiCliMacOSInput::resolve(controller ? std::string_view(controller->macos.input) : std::string_view(), macos.input);
-        std::cout << MAA_NS::utf8_to_crt(
-            std::format(
-                "\t\tWindow ID: {}\n\t\tTitle: {}\n\t\tScreencap: {}\n\t\tInput: {}\n",
-                macos.window_id,
-                macos.title,
-                macos.screencap,
-                input.name));
-    } break;
-    case InterfaceData::Controller::Type::PlayCover: {
-        const auto& pc = config_.configuration().playcover;
-        if (const auto* controller = find_current_controller(); controller && !pc.address.empty()) {
-            const auto uuid = controller->playcover.resolved_uuid();
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n\t\t{}\n", pc.address, MaaPiCliTerminal::sanitize(uuid)));
-        }
-        if (!kPlayCoverSupported) {
-            std::cout << "\t\t(PlayCover is only available on macOS)\n";
-        }
-    } break;
-    case InterfaceData::Controller::Type::Gamepad: {
-        if (config_.configuration().gamepad.hwnd) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", format_gamepad_config(config_.configuration().gamepad)));
-        }
-        if (!kGamepadSupported) {
-            std::cout << "\t\t(Gamepad is only available on Windows)\n";
-        }
-    } break;
-    case InterfaceData::Controller::Type::Linux: {
-        const auto& lnx = config_.configuration().lnx;
-        if (!lnx.wlr_socket_path.empty()) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", lnx.wlr_socket_path));
-        }
-        if (lnx.uinput_screen_width != 0 || lnx.uinput_screen_height != 0) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\tUInput: {}x{}\n", lnx.uinput_screen_width, lnx.uinput_screen_height));
-        }
-        if (!lnx.eis_socket_path.empty()) {
-            std::cout << MAA_NS::utf8_to_crt(std::format("\t\tEIS: {}\n", lnx.eis_socket_path));
-        }
-        if (!kLinuxSupported) {
-            std::cout << "\t\t(Linux is only available on Linux)\n";
-        }
-    } break;
-    default:
-        LogError << "Unknown controller type" << VAR(config_.configuration().controller.type);
-        break;
     }
 
     std::cout << "\n";
@@ -795,6 +800,10 @@ bool Interactor::select_controller()
     }
     config_.configuration().controller.name = controller.name;
     config_.configuration().controller.type = controller.type;
+
+    if (ipc_) {
+        return true;
+    }
 
     switch (controller.type) {
     case InterfaceData::Controller::Type::Custom:
