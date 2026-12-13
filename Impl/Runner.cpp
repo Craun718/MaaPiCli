@@ -550,6 +550,16 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
     return obj.dumps();
 }
 
+bool Runner::supports_wechat_ocr()
+{
+#if (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__)) && !defined(_M_ARM64EC)) \
+    || (defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__))
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool Runner::run(const RuntimeParam& param)
 {
     return run(param, nullptr);
@@ -563,6 +573,11 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             cancellation->state_.compare_exchange_strong(expected, 0);
         }
     });
+    if (param.wechat_ocr && !supports_wechat_ocr()) {
+        LogError << "WeChatOCR is only supported on Windows x64 and Linux x64.";
+        return false;
+    }
+
     const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
     if (p_adb_param && !p_adb_param->harmonyos) {
         constexpr std::string_view whitespace = " \t\r\n\v\f";
@@ -719,6 +734,15 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     if (!tasker_handle || !resource_handle) {
         LogError << "Failed to create tasker or resource";
         return false;
+    }
+
+    if (param.wechat_ocr) {
+        char options[] = "{}";
+        if (!MaaResourceSetOption(resource_handle, MaaResOption_WeChatOCR, options, sizeof(options) - 1)) {
+            LogError << "Failed to enable WeChatOCR. Install the WeChatOCR SDK beside MaaFramework or in its library directory, "
+                        "and install a compatible WeChat runtime.";
+            return false;
+        }
     }
 
     // v2.3.0: focus message templates arrive through tasker notifications.

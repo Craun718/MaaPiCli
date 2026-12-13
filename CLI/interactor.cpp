@@ -210,9 +210,10 @@ const MAA_PROJECT_INTERFACE_NS::Configuration::Option*
 }
 } // namespace
 
-Interactor::Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation)
+Interactor::Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation, bool wechat_ocr)
     : user_path_(std::filesystem::absolute(user_path))
     , cancellation_(cancellation)
+    , wechat_ocr_(wechat_ocr)
 {
     LogDebug << VAR(user_path_);
 }
@@ -370,6 +371,7 @@ bool Interactor::run()
         }
     }
 
+    runtime->wechat_ocr = wechat_ocr_;
     const bool ret = Runner::run(runtime.value(), cancellation_);
 
     if (cancellation_ && cancellation_->exit_code()) {

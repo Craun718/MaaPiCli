@@ -788,6 +788,7 @@ struct RuntimeParam
 
     std::vector<Agent> agent;
     DisplayConfig display_config;
+    bool wechat_ocr = false;
 };
 
 MAA_PROJECT_INTERFACE_NS_END

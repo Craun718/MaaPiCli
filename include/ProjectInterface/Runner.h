@@ -34,6 +34,7 @@ private:
 class Runner
 {
 public:
+    static bool supports_wechat_ocr();
     static bool run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks);
     static bool run(const RuntimeParam& param);
     static bool run(const RuntimeParam& param, RunCancellation* cancellation);

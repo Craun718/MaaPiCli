@@ -6,7 +6,10 @@
 class Interactor
 {
 public:
-    explicit Interactor(std::filesystem::path user_path, MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation = nullptr);
+    explicit Interactor(
+        std::filesystem::path user_path,
+        MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation = nullptr,
+        bool wechat_ocr = false);
 
     bool load(const std::filesystem::path& resource_path);
     void print_config();
@@ -128,5 +131,6 @@ private:
     MAA_PROJECT_INTERFACE_NS::Configurator config_;
     std::filesystem::path user_path_;
     MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation_;
+    bool wechat_ocr_;
     bool input_aborted_ = false;
 };

@@ -83,6 +83,12 @@ MaaFramework 支持 WebGPU 推理后端；官方依赖包不再提供 CoreML。M
 将 `library` 写为相对于入口 `interface.json` 的动态库路径，并随包提供与宿主平台及架构匹配的文件。可省略 `config`，此时动态库收到空 JSON 对象。
 选择控制器和预览配置只读取声明；运行任务时，MaaPiCli 加载选定项目的动态库，以当前进程的权限执行其代码。请仅运行来源可信的项目。
 
+## WeChatOCR
+
+Windows x64 和 Linux x64 可用 `MaaPiCli --wechat-ocr` 进入交互模式，或用 `MaaPiCli -d --wechat-ocr` 直接运行。将 WeChatOCR SDK 放在 MaaFramework 动态库旁或包的 `lib` 目录，并安装兼容的微信运行时。框架会自动查找 SDK 和运行时。
+
+在需要使用的 Pipeline OCR 节点中设置 `"engine": "WeChatOCR"`。省略该字段的节点继续使用默认 OCR 引擎。CLI 开关只对当前进程生效。
+
 ## 取消运行
 
 任务开始提交后，按 Ctrl+C 可取消正在执行及排队的任务。CLI 会等待任务结束并关闭控制器，再以状态码 `130` 退出。POSIX 上也可发送 SIGTERM，退出码为 `143`。

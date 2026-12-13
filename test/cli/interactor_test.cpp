@@ -1,6 +1,7 @@
 #include "CLI/TextFile.h"
 #include "CLI/interactor.h"
 #include "Impl/AdbConfig.h"
+#include "MaaFramework/MaaAPI.h"
 
 #include "MaaUtils/Platform.h"
 #include "ProjectInterface/Configurator.h"
@@ -458,6 +459,27 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
         require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after the run");
     };
     run_saved(true, "configured-device");
+    {
+        std::filesystem::remove(root / "last-key");
+        std::filesystem::remove(root / "monitor.pid");
+        bool available = false;
+        if (Runner::supports_wechat_ocr()) {
+            auto* resource = MaaResourceCreate();
+            require(resource != nullptr, "create an empty resource to probe WeChatOCR availability");
+            if (resource) {
+                char options[] = "{}";
+                available = MaaResourceSetOption(resource, MaaResOption_WeChatOCR, options, sizeof(options) - 1);
+                MaaResourceDestroy(resource);
+            }
+        }
+        StreamRedirector streams;
+        Interactor cli(user, nullptr, true);
+        require(cli.load(root) && cli.run() == available, "an explicit WeChatOCR run requires an available runtime");
+        require(std::filesystem::exists(root / "last-key") == available, "WeChatOCR failure must stop before running tasks");
+        require(
+            available ? monitor_exited(root / "monitor.pid") : !std::filesystem::exists(root / "monitor.pid"),
+            "the HDC monitor must be absent after a WeChatOCR run or preflight failure");
+    }
     require(!std::filesystem::exists(root / "listed-targets"), "an explicit serial should not trigger device discovery");
     std::ofstream(root / "fail-key").put('\n');
     run_saved(false, "configured-device");
