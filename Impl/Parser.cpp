@@ -638,6 +638,10 @@ std::optional<Configuration> Parser::parse_config(const json::value& json)
 
     try {
         auto config = normalized_json.as<Configuration>();
+        if (config.adb.harmonyos && config.adb.modavd) {
+            LogError << "adb.harmonyos and adb.modavd cannot both be set";
+            return std::nullopt;
+        }
         if (config.adb.modavd && !config.adb.modavd->valid()) {
             LogError << "Invalid adb.modavd installation path or console port";
             return std::nullopt;

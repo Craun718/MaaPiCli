@@ -311,6 +311,10 @@ void test_legacy_device_targets()
         require(with_null && !with_null->adb.harmonyos && !with_null->adb.modavd, "explicit null extras should keep the ADB target");
         (*legacy)["adb"]["modavd"] = json::object { { "path", "ModAVD" }, { "console_port", 65536 } };
         require(!Parser::parse_config(*legacy), "reject a saved ModAVD port outside the valid range");
+        (*legacy)["adb"]["modavd"]["console_port"] = 5554;
+        require(Parser::parse_config(*legacy).has_value(), "accept a valid ModAVD target by itself");
+        (*legacy)["adb"]["harmonyos"] = json::object { { "hdc_path", "hdc" }, { "serial", "" } };
+        require(!Parser::parse_config(*legacy), "reject selecting HDC and ModAVD in the same saved ADB target");
     }
 }
 
