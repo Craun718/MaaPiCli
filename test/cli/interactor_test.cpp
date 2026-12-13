@@ -186,8 +186,9 @@ void test_win32_bind_later()
         attached && std::get<RuntimeParam::Win32Param>(attached->controller_param).hwnd == &target,
         "saving should preserve the live HWND in memory");
     require(
-        attached && std::get<RuntimeParam::Win32Param>(attached->controller_param).screencap
-                        == (MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window),
+        attached
+            && std::get<RuntimeParam::Win32Param>(attached->controller_param).screencap
+                   == (MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window),
         "a selected window should allow binding another window or the desktop with default capture");
     Configurator restarted;
     require(
@@ -204,8 +205,8 @@ void test_win32_bind_later()
     restarted.configuration().win32.hwnd = &target;
     const auto explicit_capture = restarted.generate_runtime();
     require(
-        explicit_capture && std::get<RuntimeParam::Win32Param>(explicit_capture->controller_param).screencap
-                                == MaaWin32ScreencapMethod_PrintWindow,
+        explicit_capture
+            && std::get<RuntimeParam::Win32Param>(explicit_capture->controller_param).screencap == MaaWin32ScreencapMethod_PrintWindow,
         "an explicit capture method should stay selected when starting on a window");
     std::filesystem::remove_all(root);
 }
