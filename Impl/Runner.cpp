@@ -602,6 +602,13 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return false;
     }
 
+    if (cancellation) {
+        cancellation->state_.store(RunCancellation::active);
+    }
+    const auto cancelled = [cancellation]() {
+        return cancellation && cancellation->exit_code() != 0;
+    };
+
 #ifdef _WIN32
     // Keep the Provider alive through tasker and controller teardown, including failed connections.
     std::unique_ptr<MaaToolkitWin32ChildSession, decltype(&MaaToolkitWin32ChildSessionDestroy)> session(
@@ -622,6 +629,9 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
         else {
             auto detected = detect_adb(*p_adb_param);
+            if (cancelled()) {
+                return false;
+            }
             saved_adb_target_not_detected = !detected;
             auto adb_param = detected ? std::move(*detected) : *p_adb_param;
             if (adb_param.modavd && !apply_modavd_config(adb_param, *adb_param.modavd)) {
@@ -655,6 +665,9 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
         if (!session) {
             LogError << "Failed to start Windows child desktop Provider";
+            return false;
+        }
+        if (cancelled()) {
             return false;
         }
         controller_handle = MaaIpcControllerCreate(MaaStringBufferGet(connection));
@@ -731,6 +744,9 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         MaaControllerDestroy(controller_handle);
     });
 
+    if (cancelled()) {
+        return false;
+    }
     if (!tasker_handle || !resource_handle) {
         LogError << "Failed to create tasker or resource";
         return false;
@@ -771,6 +787,9 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         MaaControllerSetOption(controller_handle, MaaCtrlOption_ScreenshotTargetShortSide, &short_side, sizeof(short_side));
     }
 
+    if (cancelled()) {
+        return false;
+    }
     const MaaId cid = MaaControllerPostConnection(controller_handle);
     if (cid == MaaInvalidId) {
         LogError << "Failed to post controller connection";
@@ -779,10 +798,17 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     const auto primary_count = std::min(param.primary_resource_count, param.resource_path.size());
     const auto primary_end = param.resource_path.begin() + static_cast<std::ptrdiff_t>(primary_count);
 
-    auto load_resources = [resource_handle](const auto& paths) {
+    auto load_resources = [&](const auto& paths) {
         for (const auto& path : paths) {
+            if (cancelled()) {
+                return false;
+            }
             const MaaResId id = MaaResourcePostBundle(resource_handle, MaaNS::path_to_utf8_string(path).c_str());
-            if (id != MaaInvalidId && MaaResourceWait(resource_handle, id) == MaaStatus_Succeeded) {
+            const auto status = id == MaaInvalidId ? MaaStatus_Invalid : MaaResourceWait(resource_handle, id);
+            if (cancelled()) {
+                return false;
+            }
+            if (status == MaaStatus_Succeeded) {
                 continue;
             }
             LogError << "Failed to load resource" << VAR(path);
@@ -797,7 +823,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return true;
     };
 
-    if (!load_resources(std::ranges::subrange(param.resource_path.begin(), primary_end))) {
+    if (!load_resources(std::ranges::subrange(param.resource_path.begin(), primary_end)) || cancelled()) {
         return false;
     }
 
@@ -825,12 +851,16 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
     }
 
-    if (!load_resources(std::ranges::subrange(primary_end, param.resource_path.end()))) {
+    if (!load_resources(std::ranges::subrange(primary_end, param.resource_path.end())) || cancelled()) {
         return false;
     }
 
     // Resource loading can overlap the connection, but the IPC handshake must succeed before binding the tasker.
-    if (MaaControllerWait(controller_handle, cid) != MaaStatus_Succeeded) {
+    const auto connection_status = MaaControllerWait(controller_handle, cid);
+    if (cancelled()) {
+        return false;
+    }
+    if (connection_status != MaaStatus_Succeeded) {
         LogError << "Failed to connect controller";
         if (saved_adb_target_not_detected) {
             LogError
@@ -845,13 +875,29 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return false;
     }
 
-    std::vector<MaaAgentClient*> agents;
+    auto destroy_agent = [](MaaAgentClient* agent) {
+        if (MaaAgentClientConnected(agent)) {
+            MaaAgentClientDisconnect(agent);
+        }
+        MaaAgentClientDestroy(agent);
+    };
     std::vector<std::unique_ptr<AgentProcess>> agent_children;
+    std::vector<std::unique_ptr<MaaAgentClient, decltype(destroy_agent)>> agents;
     for (const auto& agent_param : param.agent) {
-        MaaAgentClient* agent = MaaAgentClientCreateV2(nullptr);
-        MaaAgentClientBindResource(agent, resource_handle);
+        if (cancelled()) {
+            return false;
+        }
+        auto& agent = agents.emplace_back(MaaAgentClientCreateV2(nullptr), destroy_agent);
+        if (!agent || !MaaAgentClientBindResource(agent.get(), resource_handle)) {
+            LogError << "Failed to create or bind agent" << VAR(agent_param.child_exec);
+            return false;
+        }
         auto* id_buffer = MaaStringBufferCreate();
-        MaaAgentClientIdentifier(agent, id_buffer);
+        if (!id_buffer) {
+            LogError << "Failed to allocate an agent identifier buffer";
+            return false;
+        }
+        MaaAgentClientIdentifier(agent.get(), id_buffer);
         std::string socket_id = MaaStringBufferGet(id_buffer);
         MaaStringBufferDestroy(id_buffer);
 
@@ -876,23 +922,24 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         }
         agent_children.emplace_back(std::move(agent_child));
 
-        bool connected = MaaAgentClientConnect(agent);
+        if (cancelled()) {
+            return false;
+        }
+        const bool connected = MaaAgentClientConnect(agent.get());
+        if (cancelled()) {
+            return false;
+        }
         if (!connected) {
             LogError << "Failed to connect agent" << VAR(agent_param.child_exec) << VAR(args);
             return false;
         }
-
-        agents.emplace_back(agent);
     }
 
     bool all_succeeded = true;
     std::vector<MaaTaskId> task_ids;
     task_ids.reserve(param.task.size());
-    if (cancellation) {
-        cancellation->state_.store(RunCancellation::active);
-    }
     for (const auto& task : param.task) {
-        if (cancellation && cancellation->exit_code()) {
+        if (cancelled()) {
             break;
         }
         const std::string pipeline_override = task.pipeline_override.dumps();
@@ -931,12 +978,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         MaaTaskerWait(tasker_handle, stop_id);
     }
 
-    for (auto* agent : agents) {
-        MaaAgentClientDisconnect(agent);
-        MaaAgentClientDestroy(agent);
-    }
-
-    return all_succeeded && (!cancellation || !cancellation->exit_code());
+    return all_succeeded && !cancelled();
 }
 
 bool Runner::run_pretasks(const std::vector<RuntimeParam::Pretask>& pretasks)

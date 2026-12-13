@@ -501,6 +501,36 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
     {
         std::filesystem::remove(root / "monitor.pid");
         std::filesystem::remove(root / "last-key");
+        std::ofstream(root / "hold-connect").put('\n');
+        Configurator config;
+        require(config.load(root, user), "load the HDC controller for startup cancellation");
+        auto runtime = config.generate_runtime();
+        require(runtime.has_value(), "generate the runtime for startup cancellation");
+        if (runtime) {
+            RunCancellation cancellation;
+            bool connecting = false;
+            bool accepted = false;
+            std::thread interrupt([&] {
+                connecting = wait_for_file(root / "connecting", std::chrono::seconds(8));
+                if (connecting) {
+                    accepted = cancellation.request(130);
+                }
+                std::ofstream(root / "release-connect").put('\n');
+            });
+            const bool completed = Runner::run(*runtime, &cancellation);
+            interrupt.join();
+            require(connecting && accepted, "cancellation must be accepted while the controller connects");
+            require(!completed && cancellation.exit_code() == 130, "the cancelled startup must report its exit code");
+            require(!std::filesystem::exists(root / "last-key"), "a cancelled startup must not run tasks");
+            require(
+                !std::filesystem::exists(root / "monitor.pid") || monitor_exited(root / "monitor.pid"),
+                "a cancelled startup must release any HDC monitor");
+        }
+        std::filesystem::remove(root / "hold-connect");
+    }
+    {
+        std::filesystem::remove(root / "monitor.pid");
+        std::filesystem::remove(root / "last-key");
         Configurator config;
         require(config.load(root, user), "load the HDC controller for the cancellation test");
         auto runtime = config.generate_runtime();
