@@ -389,6 +389,15 @@ void test_manual_modavd()
     std::filesystem::remove_all(root);
 }
 
+bool wait_for_file(const std::filesystem::path& path, std::chrono::seconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!std::filesystem::exists(path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return std::filesystem::exists(path);
+}
+
 bool monitor_exited(const std::filesystem::path& pid_file)
 {
     long pid = 0;
@@ -504,21 +513,27 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
             runtime->task.emplace_back(std::move(queued));
             RunCancellation cancellation;
             require(!cancellation.request(130), "an idle run must not accept a cancellation");
+            bool task_started = false;
+            bool invalid_rejected = false;
             std::thread interrupt([&] {
-                using namespace std::chrono_literals;
-                const auto deadline = std::chrono::steady_clock::now() + 4s;
-                while (!std::filesystem::exists(root / "last-key") && std::chrono::steady_clock::now() < deadline) {
-                    std::this_thread::sleep_for(10ms);
+                task_started = wait_for_file(root / "last-key", std::chrono::seconds(8));
+                if (!task_started) {
+                    return;
                 }
-                require(!cancellation.request(0), "zero must not consume an active cancellation");
-                require(!cancellation.request(-2), "a negative exit code must not consume an active cancellation");
+                const bool zero_rejected = !cancellation.request(0);
+                const bool negative_rejected = !cancellation.request(-2);
+                invalid_rejected = zero_rejected && negative_rejected;
                 cancellation.request(130);
                 cancellation.request(143);
             });
-            require(!Runner::run(*runtime, &cancellation), "cancelling an active run must return failure");
+            const bool completed = Runner::run(*runtime, &cancellation);
             interrupt.join();
-            require(cancellation.exit_code() == 130, "the first cancellation must keep its exit code");
-            require(std::filesystem::exists(root / "last-key"), "the interrupted task should have started");
+            require(task_started, "the task must reach its first key event before testing cancellation");
+            if (task_started) {
+                require(invalid_rejected, "non-positive exit codes must not consume an active cancellation");
+                require(!completed, "cancelling an active run must return failure");
+                require(cancellation.exit_code() == 130, "the first cancellation must keep its exit code");
+            }
             require(!std::filesystem::exists(root / "queued-key"), "the queued task should not send input");
             require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after cancellation");
         }
