@@ -115,7 +115,7 @@ CLI 可组合以下 Linux 截图和输入方式：
 
 ## Win32 冷启动
 
-配置 Win32 控制器时，选择 `Start without a window` 可保存延迟绑定设置。此后 `-d` 可在窗口出现前连接，流水线可先执行 `StartApp`，再用 `BindTarget` 选择窗口。若在项目中指定了截图方式，请选择支持目标窗口或桌面的方式。
+配置 Win32 控制器时，选择 `Start without a window` 可保存延迟绑定设置。此后 `-d` 可在窗口出现前连接，流水线可先执行 `StartApp`，再用 `BindTarget` 选择窗口。默认截图方式同时支持窗口和主显示器，已选窗口启动后也可用 `BindTarget` 切换。若在项目中指定了截图方式，请选择支持目标窗口或桌面的方式。
 
 ## macOS 控制器
 

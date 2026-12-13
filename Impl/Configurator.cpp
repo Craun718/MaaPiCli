@@ -1829,10 +1829,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
             win32.screencap = parse_win32_screencap_method(controller.win32.screencap);
         }
         if (win32.screencap == MaaWin32ScreencapMethod_None) {
-            win32.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup;
-            if (config_.win32.bind_later) {
-                win32.screencap |= MaaWin32ScreencapMethod_DXGI_DesktopDup_Window;
-            }
+            win32.screencap = MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window;
         }
 
         if (!controller.win32.mouse.empty()) {

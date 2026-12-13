@@ -183,10 +183,28 @@ void test_win32_bind_later()
     require(
         attached && std::get<RuntimeParam::Win32Param>(attached->controller_param).hwnd == &target,
         "saving should preserve the live HWND in memory");
+    require(
+        attached && std::get<RuntimeParam::Win32Param>(attached->controller_param).screencap
+                        == (MaaWin32ScreencapMethod_DXGI_DesktopDup | MaaWin32ScreencapMethod_DXGI_DesktopDup_Window),
+        "a selected window should allow binding another window or the desktop with default capture");
     Configurator restarted;
     require(
         restarted.load(root, user) && !restarted.configuration().win32.bind_later && !restarted.configuration().win32.hwnd,
         "a fresh process should reselect the window");
+
+    std::ofstream(root / "interface.json") << R"json({
+        "interface_version": 2,
+        "controller": [{"name":"win","type":"Win32","win32":{"screencap":"PrintWindow"}}],
+        "resource": [{"name":"default","path":["resource"]}],
+        "task": [{"name":"start","entry":"Start","default_check":true}]
+    })json";
+    require(restarted.load(root, user), "the explicit Win32 capture method should load");
+    restarted.configuration().win32.hwnd = &target;
+    const auto explicit_capture = restarted.generate_runtime();
+    require(
+        explicit_capture && std::get<RuntimeParam::Win32Param>(explicit_capture->controller_param).screencap
+                                == MaaWin32ScreencapMethod_PrintWindow,
+        "an explicit capture method should stay selected when starting on a window");
     std::filesystem::remove_all(root);
 }
 
@@ -902,6 +920,7 @@ bool remove_configuration_acl(const std::filesystem::path& path)
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::string_view(argv[1]) == "--device-targets") {
+        test_win32_bind_later();
         test_legacy_device_targets();
         test_win32_child_desktop();
         test_hdc_device_target(std::filesystem::path(argv[2]));
