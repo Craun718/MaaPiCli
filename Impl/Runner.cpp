@@ -873,7 +873,24 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     }
 
     // Resource loading can overlap the connection, but the IPC handshake must succeed before binding the tasker.
-    const auto connection_status = MaaControllerWait(controller_handle, cid);
+    // Poll instead of blocking so Ctrl+C works, and bound the external Provider handshake.
+    constexpr auto ipc_connect_timeout = std::chrono::seconds(30);
+    const auto connect_deadline = std::chrono::steady_clock::now() + ipc_connect_timeout;
+    MaaStatus connection_status = MaaStatus_Invalid;
+    while (true) {
+        connection_status = MaaControllerStatus(controller_handle, cid);
+        if (connection_status != MaaStatus_Pending && connection_status != MaaStatus_Running) {
+            break;
+        }
+        if (cancelled()) {
+            return false;
+        }
+        if (param.ipc && std::chrono::steady_clock::now() >= connect_deadline) {
+            LogError << "Timed out waiting for the IPC Provider handshake. Check that the Provider is running and the connection file is current.";
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     if (cancelled()) {
         return false;
     }
