@@ -794,7 +794,16 @@ struct RuntimeParam
 
     std::vector<Agent> agent;
     DisplayConfig display_config;
+
+    struct TraceParam
+    {
+        std::filesystem::path directory;
+        bool raw = false;
+        bool draws = false;
+    };
+
     bool wechat_ocr = false;
+    std::optional<TraceParam> trace;
 };
 
 MAA_PROJECT_INTERFACE_NS_END

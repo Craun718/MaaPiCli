@@ -21,6 +21,7 @@ set(maa_pi_cli_core_src
     Impl/HotkeyMap.cpp
     Impl/Parser.cpp
     Impl/Runner.cpp
+    Impl/RunTrace.h
     Impl/SecretStore.cpp
     Impl/SecretStore.h)
 

@@ -10,7 +10,8 @@ public:
         std::filesystem::path user_path,
         MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation = nullptr,
         bool wechat_ocr = false,
-        std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc = std::nullopt);
+        std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc = std::nullopt,
+        std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::TraceParam> trace = std::nullopt);
 
     bool load(const std::filesystem::path& resource_path);
     void print_config();
@@ -134,5 +135,6 @@ private:
     MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation_;
     bool wechat_ocr_;
     std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc_;
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::TraceParam> trace_;
     bool input_aborted_ = false;
 };

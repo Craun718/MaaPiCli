@@ -89,6 +89,12 @@ Windows x64 和 Linux x64 可用 `MaaPiCli --wechat-ocr` 进入交互模式，�
 
 在需要使用的 Pipeline OCR 节点中设置 `"engine": "WeChatOCR"`。省略该字段的节点继续使用默认 OCR 引擎。CLI 开关只对当前进程生效。
 
+## 运行诊断
+
+用 `MaaPiCli --trace-dir ./traces` 记录任务事件、节点跳转和实际生效的 Pipeline。每次运行在指定目录下生成独立的子目录，其中 `events.jsonl` 每行是一条包含 `message` 和 `details` 的 JSON 事件。交互模式和 `-d` 均支持。
+
+可分别加 `--trace-raw` 和 `--trace-draws` 保存识别原图和标注图。用 `--trace-image-cache-bytes N` 设置 MaaFramework 每个 Tasker 的编码图像缓存上限。超过缓存上限的图像可能无法导出，缓存上限不限制磁盘输出。记录可能包含项目配置和截图，请按项目数据的权限存放。
+
 ## 取消运行
 
 前置脚本运行完毕后，按 Ctrl+C 可取消本次启动或正在执行及排队的任务。启动期间，CLI 会等当前控制器、资源或 Agent 的调用返回，然后停止启动并清理已取得的资源。任务执行期间会先请求停止任务，再关闭控制器。Ctrl+C 的退出码为 `130`。POSIX 上也可发送 SIGTERM，退出码为 `143`。

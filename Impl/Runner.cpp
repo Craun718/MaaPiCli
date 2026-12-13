@@ -34,6 +34,7 @@
 #include "MaaUtils/Platform.h"
 #include "MaaUtils/ScopeLeave.hpp"
 #include "MaaUtils/StringMisc.hpp"
+#include "RunTrace.h"
 #include "TerminalText.h"
 
 MAA_PROJECT_INTERFACE_NS_BEGIN
@@ -742,6 +743,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return false;
     }
 
+    std::optional<RunTrace> trace;
     MaaTasker* tasker_handle = MaaTaskerCreate();
     MaaResource* resource_handle = MaaResourceCreate();
 
@@ -764,6 +766,14 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         if (!MaaResourceSetOption(resource_handle, MaaResOption_WeChatOCR, options, sizeof(options) - 1)) {
             LogError << "Failed to enable WeChatOCR. Install the WeChatOCR SDK beside MaaFramework or in its library directory, "
                         "and install a compatible WeChat runtime.";
+            return false;
+        }
+    }
+
+    if (param.trace) {
+        trace.emplace(tasker_handle, *param.trace);
+        if (!trace->attach()) {
+            LogError << "Failed to open or attach the run trace" << VAR(param.trace->directory);
             return false;
         }
     }

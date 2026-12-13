@@ -2,6 +2,7 @@
 #include "CLI/interactor.h"
 #include "Impl/AdbConfig.h"
 #include "MaaFramework/MaaAPI.h"
+#include "MaaFramework/MaaMsg.h"
 
 #include "MaaUtils/Platform.h"
 #include "ProjectInterface/Configurator.h"
@@ -509,6 +510,36 @@ void test_hdc_device_target(const std::filesystem::path& fake_hdc)
         require(monitor_exited(root / "monitor.pid"), "the HDC monitor should be released after the run");
     };
     run_saved(true, "configured-device");
+    {
+        bool capture_config = true;
+        require(MaaGlobalSetOption(MaaGlobalOption_CaptureConfig, &capture_config, sizeof(capture_config)), "enable pipeline capture");
+        const auto trace_dir = root / "traces";
+        const RuntimeParam::TraceParam trace { trace_dir };
+        std::filesystem::remove(root / "monitor.pid");
+        StreamRedirector streams;
+        Interactor cli(user, nullptr, false, std::nullopt, trace);
+        require(cli.load(root) && cli.run(), "tracing should preserve the outcome of a successful run");
+
+        bool saw_transition = false;
+        bool saw_pipeline = false;
+        std::error_code error;
+        for (const auto& run : std::filesystem::directory_iterator(trace_dir, error)) {
+            std::ifstream events(run.path() / "events.jsonl");
+            for (std::string line; std::getline(events, line);) {
+                const auto event = json::parse(line);
+                require(event && event->contains("details"), "trace lines should be structured JSON events");
+                if (event && event->contains("details")) {
+                    const auto message = event->get("message", std::string());
+                    const auto& details = event->at("details");
+                    saw_transition |= message == MaaMsg_Node_Transition && details.get("to", std::string()) == "PressKey";
+                    saw_pipeline |= message == MaaMsg_Node_Action_Starting && details.contains("pipeline");
+                }
+            }
+        }
+        require(saw_transition && saw_pipeline, "run trace should contain node transitions and the effective pipeline");
+        capture_config = false;
+        MaaGlobalSetOption(MaaGlobalOption_CaptureConfig, &capture_config, sizeof(capture_config));
+    }
     {
         std::filesystem::remove(root / "last-key");
         std::filesystem::remove(root / "monitor.pid");

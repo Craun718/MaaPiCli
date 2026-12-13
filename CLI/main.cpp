@@ -1,9 +1,11 @@
+#include <charconv>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <string_view>
 
+#include "MaaFramework/MaaAPI.h"
 #include "MaaToolkit/MaaToolkitAPI.h"
 
 #include "MaaUtils/Platform.h"
@@ -72,6 +74,8 @@ int main(int argc, char** argv)
     bool directly = false;
     bool wechat_ocr = false;
     std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc;
+    MAA_PROJECT_INTERFACE_NS::RuntimeParam::TraceParam trace;
+    std::optional<std::size_t> image_cache_bytes;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         directly |= arg == "-d";
@@ -92,6 +96,36 @@ int main(int argc, char** argv)
             }
             ipc = MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam { std::move(connection) };
         }
+        else if (arg == "--trace-dir") {
+            if (!trace.directory.empty() || i + 1 == argc || std::string_view(argv[i + 1]).starts_with("-")) {
+                std::cerr << "Specify one directory after --trace-dir.\n";
+                return 1;
+            }
+            trace.directory = std::filesystem::path(argv[++i]);
+            if (trace.directory.empty()) {
+                std::cerr << "Trace directory must not be empty.\n";
+                return 1;
+            }
+        }
+        else if (arg == "--trace-image-cache-bytes") {
+            if (image_cache_bytes || i + 1 == argc) {
+                std::cerr << "Specify one byte count after --trace-image-cache-bytes.\n";
+                return 1;
+            }
+            std::string_view value = argv[++i];
+            std::size_t bytes = 0;
+            const auto end = value.data() + value.size();
+            const auto result = std::from_chars(value.data(), end, bytes);
+            if (result.ec != std::errc() || result.ptr != end) {
+                std::cerr << "Trace image cache size must be a nonnegative integer.\n";
+                return 1;
+            }
+            image_cache_bytes = bytes;
+        }
+        else {
+            trace.raw |= arg == "--trace-raw";
+            trace.draws |= arg == "--trace-draws";
+        }
     }
     if (wechat_ocr && !MAA_PROJECT_INTERFACE_NS::Runner::supports_wechat_ocr()) {
         std::cerr << "--wechat-ocr is only supported on Windows x64 and Linux x64.\n";
@@ -103,7 +137,26 @@ int main(int argc, char** argv)
 
     MaaToolkitConfigInitOption(user_path.c_str(), "{}");
 
-    Interactor interactor(user_path, &cancellation, wechat_ocr, std::move(ipc));
+    if (trace.directory.empty() && (trace.raw || trace.draws || image_cache_bytes)) {
+        std::cerr << "Trace image options require --trace-dir.\n";
+        return 1;
+    }
+
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::TraceParam> trace_param;
+    if (!trace.directory.empty()) {
+        bool capture_config = true;
+        if (!MaaGlobalSetOption(MaaGlobalOption_CaptureConfig, &capture_config, sizeof(capture_config))
+            || !MaaGlobalSetOption(MaaGlobalOption_RecoImageRaw, &trace.raw, sizeof(trace.raw))
+            || !MaaGlobalSetOption(MaaGlobalOption_RecoImageDraws, &trace.draws, sizeof(trace.draws))
+            || (image_cache_bytes
+                && !MaaGlobalSetOption(MaaGlobalOption_RecoImageCacheBytes, &*image_cache_bytes, sizeof(*image_cache_bytes)))) {
+            std::cerr << "Failed to configure MaaFramework tracing.\n";
+            return 1;
+        }
+        trace_param = std::move(trace);
+    }
+
+    Interactor interactor(user_path, &cancellation, wechat_ocr, std::move(ipc), std::move(trace_param));
 
     if (!interactor.load(resource_path)) {
         return -1;

@@ -209,11 +209,13 @@ Interactor::Interactor(
     std::filesystem::path user_path,
     MAA_PROJECT_INTERFACE_NS::RunCancellation* cancellation,
     bool wechat_ocr,
-    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc)
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::IpcParam> ipc,
+    std::optional<MAA_PROJECT_INTERFACE_NS::RuntimeParam::TraceParam> trace)
     : user_path_(std::filesystem::absolute(user_path))
     , cancellation_(cancellation)
     , wechat_ocr_(wechat_ocr)
     , ipc_(std::move(ipc))
+    , trace_(std::move(trace))
 {
     LogDebug << VAR(user_path_);
 }
@@ -372,6 +374,7 @@ bool Interactor::run()
     }
 
     runtime->wechat_ocr = wechat_ocr_;
+    runtime->trace = trace_;
     const bool ret = Runner::run(runtime.value(), cancellation_);
 
     if (cancellation_ && cancellation_->exit_code()) {
