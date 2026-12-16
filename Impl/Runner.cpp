@@ -10,6 +10,7 @@
 #include <utility>
 
 #ifdef _WIN32
+#include <future>
 #include <system_error>
 #endif
 
@@ -23,6 +24,7 @@
 
 #include <meojson/json.hpp>
 
+#include "BrowserConfig.h"
 #include "MaaAgentClient/MaaAgentClientAPI.h"
 #include "MaaFramework/MaaAPI.h"
 #include "MaaToolkit/MaaToolkitAPI.h"
@@ -482,7 +484,11 @@ std::string reconfig_linux(const RuntimeParam::LinuxParam& raw)
         { "use_win32_vk_code", raw.use_win32_vk_code },
     };
 
-    if (raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
+    if (raw.screencap == MaaLinuxScreencapMethod_Weston) {
+        obj["weston_socket_path"] = raw.weston_socket_path;
+    }
+    else if (
+        raw.screencap == MaaLinuxScreencapMethod_Wlr || raw.screencap == MaaLinuxScreencapMethod_ExtImage
         || raw.input == MaaLinuxInputMethod_Wlr) {
         obj["wlr_socket_path"] = raw.wlr_socket_path;
     }
@@ -557,6 +563,11 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             cancellation->state_.compare_exchange_strong(expected, 0);
         }
     });
+    if (!std::holds_alternative<std::monostate>(param.controller_param)
+        && !std::holds_alternative<std::monostate>(param.extended_controller_param)) {
+        LogError << "A run accepts only one controller";
+        return false;
+    }
     const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
     if (p_adb_param) {
         constexpr std::string_view whitespace = " \t\r\n\v\f";
@@ -571,7 +582,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     }
 
     const auto* p_win32_param = std::get_if<RuntimeParam::Win32Param>(&param.controller_param);
-    if (p_win32_param && !p_win32_param->hwnd) {
+    if (p_win32_param && !p_win32_param->deferred_binding && !p_win32_param->hwnd) {
         LogError << "No matching Win32 window selected";
         return false;
     }
@@ -585,6 +596,11 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
     const auto cancelled = [cancellation]() {
         return cancellation && cancellation->exit_code() != 0;
     };
+#if defined(_WIN32)
+    std::unique_ptr<MaaToolkitWin32ChildSession, decltype(&MaaToolkitWin32ChildSessionDestroy)> child_session(
+        nullptr,
+        &MaaToolkitWin32ChildSessionDestroy);
+#endif
     MaaController* controller_handle = nullptr;
     bool saved_adb_target_not_detected = false;
     if (p_adb_param) {
@@ -601,6 +617,51 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             adb_param.input,
             adb_param.config.c_str(),
             adb_param.agent_path.c_str());
+    }
+    else if (const auto* browser = std::get_if<RuntimeParam::BrowserParam>(&param.extended_controller_param)) {
+        if ((browser->project.connection != BrowserConnection::Launch && browser->target_id.empty())
+            || (browser->project.connection == BrowserConnection::Launch && !browser->project.url)
+            || (browser->project.connection == BrowserConnection::Endpoint && !is_browser_endpoint(browser->endpoint))) {
+            LogError << "Browser connection settings are incomplete";
+            return false;
+        }
+        const auto connection = make_browser_connection(*browser);
+        controller_handle = MaaBrowserControllerCreate(browser->target_id.c_str(), &connection, browser_input(*browser));
+    }
+    else if (const auto* harmonyos = std::get_if<Configuration::HarmonyOSDevice>(&param.extended_controller_param)) {
+        controller_handle = MaaHarmonyOSControllerCreate(
+            harmonyos->hdc_path.c_str(),
+            harmonyos->hdc_serial.c_str(),
+            MaaHarmonyOSScreencapMethod_Default,
+            MaaHarmonyOSInputMethod_Default,
+            "{}",
+            "");
+    }
+    else if (std::holds_alternative<RuntimeParam::ChildSessionParam>(param.extended_controller_param)) {
+#if defined(_WIN32)
+        const std::unique_ptr<MaaStringBuffer, decltype(&MaaStringBufferDestroy)> credentials(
+            MaaStringBufferCreate(),
+            &MaaStringBufferDestroy);
+        if (!credentials) {
+            return false;
+        }
+        std::cout << "Complete any Windows sign-in prompts to start the child session.\n" << std::flush;
+        try {
+            auto startup = std::async(std::launch::async, &MaaToolkitWin32ChildSessionStartProvider, credentials.get());
+            child_session.reset(startup.get());
+        }
+        catch (const std::system_error& error) {
+            LogError << "Unable to start child session worker" << error.what();
+            return false;
+        }
+        if (!child_session || cancelled()) {
+            return false;
+        }
+        controller_handle = MaaIpcControllerCreate(MaaStringBufferGet(credentials.get()));
+#else
+        LogError << "The child session controller requires Windows";
+        return false;
+#endif
     }
     else if (const auto* custom = std::get_if<RuntimeParam::CustomParam>(&param.controller_param)) {
         controller_handle = MaaCustomControllerCreateFromLibrary(custom->library.c_str(), custom->config.c_str());
@@ -681,8 +742,8 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         return false;
     }
 
-    // v2.3.0: focus message templates arrive through tasker notifications.
-    MaaTaskerAddSink(tasker_handle, &on_tasker_event, nullptr);
+    // Node focus notifications use the context sink.
+    MaaTaskerAddContextSink(tasker_handle, &on_tasker_event, nullptr);
 
     // 设置分辨率选项
     if (param.display_config.raw) {

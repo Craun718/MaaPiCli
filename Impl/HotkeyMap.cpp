@@ -16,6 +16,8 @@ KeycodeSet keycode_set(const MAA_PROJECT_INTERFACE_NS::InterfaceData& data, cons
         switch (controller.type) {
         case Type::Linux:
             return controller.lnx.use_win32_vk_code ? KeycodeSet::Win32Vk : KeycodeSet::LinuxEvdev;
+        case Type::HarmonyOS:
+            return KeycodeSet::HarmonyOS;
         case Type::Adb:
         case Type::IOS:
             return KeycodeSet::Android;
@@ -168,6 +170,9 @@ std::string trim(const std::string& s)
 
 const KeyEntry* find_entry(const std::string& token, KeycodeSet set)
 {
+    if (set == KeycodeSet::HarmonyOS) {
+        set = KeycodeSet::Android;
+    }
     auto lower = to_lower(token);
     for (const auto& entry : kKeys) {
         auto canonical = to_lower(std::string(entry.canonical));
@@ -202,6 +207,7 @@ int code_of(const KeyEntry& entry, KeycodeSet set)
         return entry.win32;
     case KeycodeSet::LinuxEvdev:
         return entry.evdev;
+    case KeycodeSet::HarmonyOS:
     case KeycodeSet::Android:
         return entry.android;
     case KeycodeSet::MacVirtual:
@@ -244,7 +250,7 @@ std::optional<Combo> parse(const std::string& combo, KeycodeSet set)
     if (tokens.empty() || std::any_of(tokens.begin(), tokens.end(), [](const std::string& t) { return t.empty(); })) {
         return std::nullopt;
     }
-    if (tokens.size() > 3) { // primary + at most modifier1/modifier2
+    if (tokens.size() > 3 || (set == KeycodeSet::HarmonyOS && tokens.size() != 1)) { // primary + at most modifier1/modifier2
         return std::nullopt;
     }
 

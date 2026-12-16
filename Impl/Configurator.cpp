@@ -30,6 +30,7 @@
 #include <unistd.h>
 #endif
 
+#include "BrowserConfig.h"
 #include "HotkeyMap.h"
 #include "MaaFramework/Utility/MaaUtility.h"
 #include "MaaUtils/Logger.h"
@@ -359,6 +360,7 @@ MaaLinuxScreencapMethod parse_linux_screencap_method(const std::string& method)
         { "Wlr", MaaLinuxScreencapMethod_Wlr },
         { "ExtImage", MaaLinuxScreencapMethod_ExtImage },
         { "PipeWire", MaaLinuxScreencapMethod_PipeWire },
+        { "Weston", MaaLinuxScreencapMethod_Weston },
     };
 
     if (auto it = mapping.find(method); it != mapping.end()) {
@@ -1433,7 +1435,17 @@ private:
 bool write_configuration(const Configuration& config, const TrustedConfigurationTarget& target, const ExistingConfigurationFile& existing)
 {
     std::ostringstream stream;
-    stream << config.to_json();
+    auto document = config.to_json();
+    if (!config.browser) {
+        document.erase("browser");
+    }
+    if (!config.harmonyos) {
+        document.erase("harmonyos");
+    }
+    if (!config.lnx.weston_socket_path) {
+        document["linux"].erase("weston_socket_path");
+    }
+    stream << document;
     if (!stream.good()) {
         LogError << "Failed to serialize configuration" << VAR(target.file_name());
         return false;
@@ -1467,6 +1479,8 @@ void merge_local_changes(const Configuration& baseline, const Configuration& loc
     }
     merge_field(&Configuration::adb);
     merge_field(&Configuration::ios);
+    merge_field(&Configuration::harmonyos);
+    merge_field(&Configuration::browser);
     // Native window handles are only valid in this session.
     if (persisted.controller.name == local.controller.name) {
         persisted.win32 = local.win32;
@@ -1747,6 +1761,19 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         runtime.controller_param = std::move(adb);
     } break;
 
+    case InterfaceData::Controller::Type::HarmonyOS:
+        if (!config_.harmonyos || config_.harmonyos->hdc_path.empty() || config_.harmonyos->hdc_serial.empty()) {
+            LogError << "No HarmonyOS device selected";
+            return std::nullopt;
+        }
+        runtime.extended_controller_param = *config_.harmonyos;
+        break;
+    case InterfaceData::Controller::Type::Browser:
+        runtime.extended_controller_param = resolve_browser(controller.browser, config_.browser);
+        break;
+    case InterfaceData::Controller::Type::Win32ChildSession:
+        runtime.extended_controller_param = RuntimeParam::ChildSessionParam { };
+        break;
     case InterfaceData::Controller::Type::Custom: {
         const auto& custom = controller.custom.value();
         runtime.controller_param = RuntimeParam::CustomParam {
@@ -1787,7 +1814,8 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
     case InterfaceData::Controller::Type::Win32: {
         RuntimeParam::Win32Param win32;
 
-        win32.hwnd = config_.win32.hwnd;
+        win32.deferred_binding = controller.win32.deferred_binding.value_or(false);
+        win32.hwnd = win32.deferred_binding ? nullptr : config_.win32.hwnd;
 
         // v2: parse from config, use default if not specified or invalid
         if (!controller.win32.screencap.empty()) {
@@ -1884,6 +1912,13 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
         }
 
         lnx.wlr_socket_path = controller.lnx.wlr_socket_path.empty() ? config_.lnx.wlr_socket_path : controller.lnx.wlr_socket_path;
+        if (lnx.screencap == MaaLinuxScreencapMethod_Weston) {
+            lnx.weston_socket_path = config_.lnx.weston_socket_path.value_or("");
+            if (lnx.weston_socket_path.empty()) {
+                LogError << "No Weston socket selected";
+                return std::nullopt;
+            }
+        }
         lnx.uinput_screen_width = config_.lnx.uinput_screen_width;
         lnx.uinput_screen_height = config_.lnx.uinput_screen_height;
         lnx.eis_socket_path = config_.lnx.eis_socket_path;
@@ -1960,7 +1995,7 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
 
     // v2.5.0: prepare PI_* env vars
     std::unordered_map<std::string, std::string> pi_env;
-    pi_env["PI_INTERFACE_VERSION"] = "v2.12.1";
+    pi_env["PI_INTERFACE_VERSION"] = "v2.13.0";
     pi_env["PI_CLIENT_NAME"] = "MaaPiCli";
 #ifndef MAA_PI_CLI_VERSION
 #define MAA_PI_CLI_VERSION "unknown"
@@ -1976,6 +2011,24 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
     // PI_CONTROLLER: serialize selected controller with i18n resolved
     {
         json::value ctrl_json = controller.to_json();
+        if (!controller.browser) {
+            ctrl_json.erase("browser");
+        }
+        else {
+            auto& browser = ctrl_json["browser"].as_object();
+            for (const auto* field : { "url", "endpoint", "headless", "width", "height", "url_regex", "title_regex" }) {
+                if (browser.contains(field) && browser.at(field).is_null()) {
+                    browser.erase(field);
+                }
+            }
+        }
+        if (!controller.win32.deferred_binding) {
+            ctrl_json["win32"].erase("deferred_binding");
+        }
+        if (controller.win32.deferred_binding.value_or(false)) {
+            ctrl_json["win32"].erase("class_regex");
+            ctrl_json["win32"].erase("window_regex");
+        }
         if (!controller.custom) {
             ctrl_json.erase("custom");
         }

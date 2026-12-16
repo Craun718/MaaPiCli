@@ -62,7 +62,15 @@ struct InterfaceData
             std::string mouse;
             std::string keyboard;
 
-            MEO_JSONIZATION(MEO_OPT class_regex, MEO_OPT window_regex, MEO_OPT screencap, MEO_OPT mouse, MEO_OPT keyboard);
+            std::optional<bool> deferred_binding;
+
+            MEO_JSONIZATION(
+                MEO_OPT class_regex,
+                MEO_OPT window_regex,
+                MEO_OPT screencap,
+                MEO_OPT mouse,
+                MEO_OPT keyboard,
+                MEO_OPT deferred_binding);
         };
 
         struct MacOSConfig
@@ -105,6 +113,42 @@ struct InterfaceData
             MEO_JSONIZATION(MEO_OPT screencap, MEO_OPT input, MEO_OPT use_win32_vk_code, MEO_OPT pipewire_source, MEO_OPT wlr_socket_path);
         };
 
+        struct BrowserConfig
+        {
+            enum class Connection
+            {
+                Attach,
+                Launch,
+                Endpoint
+            };
+            enum class Input
+            {
+                Mouse,
+                Touch
+            };
+
+            Connection connection = Connection::Attach;
+            Input input = Input::Mouse;
+            std::optional<std::string> url;
+            std::optional<bool> headless;
+            std::optional<int> width;
+            std::optional<int> height;
+            std::optional<std::string> endpoint;
+            std::optional<std::string> url_regex;
+            std::optional<std::string> title_regex;
+
+            MEO_JSONIZATION(
+                MEO_OPT connection,
+                MEO_OPT input,
+                MEO_OPT url,
+                MEO_OPT headless,
+                MEO_OPT width,
+                MEO_OPT height,
+                MEO_OPT endpoint,
+                MEO_OPT url_regex,
+                MEO_OPT title_regex);
+        };
+
         enum class Type
         {
             Invalid,
@@ -116,6 +160,9 @@ struct InterfaceData
             Gamepad,
             Linux,
             Custom,
+            Browser,
+            HarmonyOS,
+            Win32ChildSession,
         };
 
         std::string name;
@@ -146,6 +193,7 @@ struct InterfaceData
         GamepadConfig gamepad;
         LinuxConfig lnx;
         std::optional<CustomConfig> custom;
+        std::optional<BrowserConfig> browser;
 
         MEO_JSONIZATION(
             name,
@@ -166,7 +214,8 @@ struct InterfaceData
             MEO_OPT playcover,
             MEO_OPT gamepad,
             MEO_OPT MEO_KEY("linux") lnx,
-            MEO_OPT custom);
+            MEO_OPT custom,
+            MEO_OPT browser);
     };
 
     struct Resource
@@ -538,16 +587,30 @@ struct Configuration
         bool operator==(const GamepadConfig&) const = default;
     };
 
+    struct HarmonyOSDevice
+    {
+        std::string hdc_path;
+        std::string hdc_serial;
+        bool operator==(const HarmonyOSDevice&) const = default;
+        MEO_JSONIZATION(hdc_path, hdc_serial);
+    };
+
     struct LinuxConfig
     {
         std::string wlr_socket_path;
+        std::optional<std::string> weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;
 
         bool operator==(const LinuxConfig&) const = default;
 
-        MEO_JSONIZATION(MEO_OPT wlr_socket_path, MEO_OPT uinput_screen_width, MEO_OPT uinput_screen_height, MEO_OPT eis_socket_path);
+        MEO_JSONIZATION(
+            MEO_OPT wlr_socket_path,
+            MEO_OPT uinput_screen_width,
+            MEO_OPT uinput_screen_height,
+            MEO_OPT eis_socket_path,
+            MEO_OPT weston_socket_path);
     };
 
     struct Option
@@ -576,6 +639,8 @@ struct Configuration
 
     Controller controller;
     AdbConfig adb;
+    std::optional<HarmonyOSDevice> harmonyos;
+    std::optional<json::object> browser;
     IOSConfig ios;
     Win32Config win32;
     MacOSConfig macos;
@@ -596,6 +661,8 @@ struct Configuration
     MEO_JSONIZATION(
         controller,
         MEO_OPT adb,
+        MEO_OPT harmonyos,
+        MEO_OPT browser,
         MEO_OPT ios,
         MEO_OPT macos,
         MEO_OPT playcover,
@@ -647,12 +714,27 @@ struct RuntimeParam
         std::string config;
     };
 
+    struct BrowserParam
+    {
+        using ProjectConfig = InterfaceData::Controller::BrowserConfig;
+        ProjectConfig project;
+        std::string endpoint;
+        std::string executable;
+        std::string user_data_dir;
+        std::string target_id;
+    };
+
+    struct ChildSessionParam
+    {
+    };
+
     struct Win32Param
     {
         void* hwnd = nullptr;
         MaaWin32ScreencapMethod screencap = MaaWin32ScreencapMethod_None;
         MaaWin32InputMethod mouse = MaaWin32InputMethod_None;
         MaaWin32InputMethod keyboard = MaaWin32InputMethod_None;
+        bool deferred_binding = false;
     };
 
     struct MacOSParam
@@ -685,6 +767,7 @@ struct RuntimeParam
         int uinput_screen_height = 0;
         std::string eis_socket_path;
         bool use_win32_vk_code = false;
+        std::string weston_socket_path;
     };
 
     struct Task
@@ -722,6 +805,9 @@ struct RuntimeParam
 
     std::vector<Agent> agent;
     DisplayConfig display_config;
+
+    // Keep the public controller_param alternatives stable for exhaustive visitors.
+    std::variant<std::monostate, BrowserParam, Configuration::HarmonyOSDevice, ChildSessionParam> extended_controller_param;
 };
 
 MAA_PROJECT_INTERFACE_NS_END

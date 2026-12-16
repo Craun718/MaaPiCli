@@ -1,5 +1,6 @@
 #include "ProjectInterface/Parser.h"
 
+#include "BrowserConfig.h"
 #include "HotkeyMap.h"
 
 #include <exception>
@@ -57,6 +58,56 @@ int main()
     using namespace MAA_PROJECT_INTERFACE_NS;
 
     const std::filesystem::path fixture_dir = MAAPICLI_TEST_FIXTURE_DIR;
+    {
+        auto interface = *json::parse(R"({
+            "interface_version": 2, "resource": [{"name": "base", "path": ["resource"]}],
+            "controller": [{"name": "web", "type": "Browser"}]
+        })");
+        const auto defaults = Parser::parse_interface(interface);
+        require(defaults.has_value(), "Browser accepts omitted settings");
+        auto& browser = interface["controller"][0]["browser"];
+        browser = *json::parse(R"({"connection":"Launch","url":"https://example.org","width":800,"height":600,"input":"Touch"})");
+        const auto launch = Parser::parse_interface(interface);
+        require(launch && launch->controller.front().browser, "Launch accepts paired viewport dimensions");
+        if (launch && launch->controller.front().browser) {
+            const auto params = resolve_browser(launch->controller.front().browser, std::nullopt);
+            const auto settings = make_browser_connection(params);
+            require(
+                settings.mode == MaaBrowserConnectionMode_Launch && settings.width == 800 && settings.height == 600,
+                "Launch passes the project viewport to the SDK");
+            require(browser_input(params) == MaaBrowserInputMethod_Touch, "Browser honors project input");
+        }
+        browser["width"] = 800.5;
+        require(!Parser::parse_interface(interface), "Browser rejects fractional viewport dimensions");
+        browser.erase("width");
+        require(!Parser::parse_interface(interface), "Browser requires viewport dimensions in pairs");
+        browser = *json::parse(R"({"connection":"Endpoint","executable":"chrome"})");
+        require(!Parser::parse_interface(interface), "Local browser paths cannot be declared by the project");
+        browser = *json::parse(R"({"connection":"Endpoint","endpoint":"http://127.0.0.1:9222"})");
+        const auto endpoint = Parser::parse_interface(interface);
+        if (endpoint) {
+            const auto saved =
+                json::object { { "connection", "Endpoint" }, { "endpoint", "http://127.0.0.1:9223" }, { "target_id", "old-page" } };
+            const auto params = resolve_browser(endpoint->controller.front().browser, saved);
+            require(
+                params.endpoint == "http://127.0.0.1:9222" && params.target_id.empty(),
+                "Changing the project endpoint invalidates the saved page selection");
+        }
+        require(endpoint.has_value(), "Browser accepts a browser-level HTTP endpoint");
+        browser["url_regex"] = "[";
+        require(!Parser::parse_interface(interface), "Invalid Browser URL filters should fail interface validation");
+        browser.erase("url_regex");
+        browser = *json::parse(R"({"connection":"Attach","title_regex":"["})");
+        require(!Parser::parse_interface(interface), "Invalid Browser title filters should fail interface validation");
+        browser["title_regex"] = "^Example";
+        browser["url_regex"] = "";
+        require(Parser::parse_interface(interface).has_value(), "Browser accepts valid and empty page filters");
+        interface["controller"][0] =
+            *json::parse(R"({"name":"window","type":"Win32","win32":{"deferred_binding":true,"window_regex":""}})");
+        require(!Parser::parse_interface(interface), "Deferred binding rejects even an empty initial window filter");
+        interface["controller"][0] = *json::parse(R"({"name":"weston","type":"Linux","linux":{"screencap":"Weston","input":"Wlr"}})");
+        require(Parser::parse_interface(interface).has_value(), "Wlr input shares the local Weston socket");
+    }
     {
         // Configuration saves must preserve the difference between legacy defaults,
         // explicitly disabling all pretasks, and selecting named pretasks.
@@ -901,6 +952,10 @@ int main()
         require(vk_a && *vk_a == 0x41, "Win32 VK table should map A to 0x41");
         auto android_a = find_keycode("A", KeycodeSet::Android);
         require(android_a && *android_a == 29, "Android table should map A to 29");
+        const auto harmonyos_a = parse("A", KeycodeSet::HarmonyOS);
+        require(
+            harmonyos_a && harmonyos_a->primary == 29 && !parse("Ctrl+A", KeycodeSet::HarmonyOS),
+            "HarmonyOS hotkeys use Android codes without held modifiers");
         auto mac_a = find_keycode("a", KeycodeSet::MacVirtual);
         require(mac_a && *mac_a == 0x00, "macOS table should map A to 0x00");
         auto evdev_a = find_keycode("a", KeycodeSet::LinuxEvdev);
