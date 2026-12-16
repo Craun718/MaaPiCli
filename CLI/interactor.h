@@ -33,9 +33,7 @@ private:
     bool select_controller();
     bool select_adb();
     bool select_harmonyos();
-    bool configure_browser(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser, bool edit);
-    bool select_browser_page(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser);
-    bool select_weston();
+    bool select_browser(const json::object& browser, bool reconnect);
     bool select_adb_auto_detect();
     bool select_adb_manual_input();
 
@@ -47,9 +45,9 @@ private:
     bool select_playcover(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::PlayCoverConfig& playcover_config);
     bool select_gamepad(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::GamepadConfig& gamepad_config);
     bool select_linux(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::LinuxConfig& linux_config);
-    bool select_wlroots();
-    bool select_wlroots_auto_detect();
-    bool select_wlroots_manual_input();
+    bool select_wayland_socket(std::string& path);
+    bool select_wayland_socket_auto_detect(std::string& path);
+    bool select_wayland_socket_manual_input(std::string& path);
     bool input_uinput_width_height();
 
     bool select_resource();

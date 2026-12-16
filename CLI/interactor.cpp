@@ -8,7 +8,6 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
-#include <stdexcept>
 #include <unordered_set>
 
 #include <boost/regex.hpp>
@@ -21,7 +20,7 @@
 #include <unistd.h>
 #endif
 
-#include "BrowserConfig.h"
+#include "Browser.h"
 #include "HotkeyMap.h"
 #include "MaaFramework/Utility/MaaBuffer.h"
 #include "MaaToolkit/AdbDevice/MaaToolkitAdbDevice.h"
@@ -59,8 +58,8 @@ static constexpr bool kLinuxSupported = false;
 
 bool needs_wayland_socket(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Controller::LinuxConfig& config)
 {
-    return config.screencap.empty() || config.screencap == "Wlr" || config.screencap == "ExtImage" || config.input.empty()
-           || config.input == "Wlr";
+    return config.screencap == "Weston" || config.screencap.empty() || config.screencap == "Wlr" || config.screencap == "ExtImage"
+           || config.input.empty() || config.input == "Wlr";
 }
 
 std::string normalize_linux_input_method(const std::string& method)
@@ -343,9 +342,9 @@ bool Interactor::run()
     if (!ensure_pretask_options()) {
         return false;
     }
-    const bool is_macos = config_.configuration().controller.type == InterfaceData::Controller::Type::MacOS;
-    const bool is_browser = controller->type == InterfaceData::Controller::Type::Browser;
-    if (!is_macos && !is_browser && !save_config()) {
+    const bool resolve_after_pretasks =
+        controller->type == InterfaceData::Controller::Type::MacOS || controller->type == InterfaceData::Controller::Type::Browser;
+    if (!resolve_after_pretasks && !save_config()) {
         return false;
     }
 
@@ -355,31 +354,25 @@ bool Interactor::run()
         return false;
     }
 
-    if (auto* browser = std::get_if<RuntimeParam::BrowserParam>(&runtime->extended_controller_param)) {
-        if (!configure_browser(*browser, false) || !Runner::run_pretasks(runtime->pretask)) {
-            return false;
-        }
-        runtime->pretask.clear();
-        if (browser->project.connection != BrowserConnection::Launch && !select_browser_page(*browser)) {
-            return false;
-        }
-        config_.configuration().browser = make_browser_profile(*browser);
-        if (!save_config()) {
-            return false;
-        }
-    }
-    else if (is_macos) {
+    if (resolve_after_pretasks) {
         if (!Runner::run_pretasks(runtime->pretask)) {
             return false;
         }
-        // Resolve windows after pretasks, and do not execute those pretasks again in Runner.
+        // Pretasks may start the app or change the target. Do not execute them again in Runner.
         runtime->pretask.clear();
-        if (!check_macos_window()) {
-            return false;
+        if (controller->type == InterfaceData::Controller::Type::Browser) {
+            if (!select_browser(controller->browser, true)) {
+                return false;
+            }
+            runtime->extended_controller_param = browser_params(controller->browser, config_.configuration().browser);
         }
-        const auto& macos = config_.configuration().macos;
-        auto& param = std::get<RuntimeParam::MacOSParam>(runtime->controller_param);
-        param.window_id = macos.window_id;
+        else {
+            if (!check_macos_window()) {
+                return false;
+            }
+            auto& param = std::get<RuntimeParam::MacOSParam>(runtime->controller_param);
+            param.window_id = config_.configuration().macos.window_id;
+        }
         if (!save_config()) {
             return false;
         }
@@ -414,25 +407,32 @@ void Interactor::print_config()
     std::cout << "\t" << MAA_NS::utf8_to_crt(config_.configuration().controller.name) << "\n";
 
     switch (config_.configuration().controller.type) {
-    case InterfaceData::Controller::Type::Browser:
-        if (const auto* controller = find_current_controller()) {
-            const auto mode = controller->browser ? controller->browser->connection : BrowserConnection::Attach;
-            std::cout << "\t\tBrowser " << browser_connection_name(mode) << "\n";
-        }
-        break;
-    case InterfaceData::Controller::Type::HarmonyOS:
-        if (const auto& device = config_.configuration().harmonyos) {
-            std::cout << MAA_NS::utf8_to_crt(MaaPiCliTerminal::sanitize(device->hdc_serial)) << "\n";
-        }
-        break;
-    case InterfaceData::Controller::Type::Win32ChildSession:
-        std::cout << "\t\tWindows child session\n";
-        break;
     case InterfaceData::Controller::Type::Custom:
         if (const auto* controller = find_current_controller(); controller && controller->custom) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\tLibrary: {}\n", MaaPiCliTerminal::sanitize(controller->custom->library)));
         }
         break;
+    case InterfaceData::Controller::Type::HarmonyOS:
+        if (const auto& device = config_.configuration().harmonyos; device.valid()) {
+            std::cout << MAA_NS::utf8_to_crt(
+                std::format(
+                    "\t\tHDC: {} ({})\n",
+                    MaaPiCliTerminal::sanitize(device.hdc_path),
+                    MaaPiCliTerminal::sanitize(device.hdc_serial)));
+        }
+        break;
+    case InterfaceData::Controller::Type::Win32ChildSession:
+        std::cout << "\t\tWindows child desktop\n";
+        break;
+    case InterfaceData::Controller::Type::Browser: {
+        const auto& browser = config_.configuration().browser;
+        std::cout << MAA_NS::utf8_to_crt(
+            std::format(
+                "\t\tBrowser: {} {}\n",
+                MaaPiCliTerminal::sanitize(browser.get("connection", "Attach")),
+                MaaPiCliTerminal::sanitize(browser.get("target_id", ""))));
+        break;
+    }
     case InterfaceData::Controller::Type::Adb:
         std::cout << MAA_NS::utf8_to_crt(
             std::format("\t\t{}\n\t\t{}\n", config_.configuration().adb.adb_path, config_.configuration().adb.address));
@@ -450,7 +450,10 @@ void Interactor::print_config()
         }
     } break;
     case InterfaceData::Controller::Type::Win32:
-        if (config_.configuration().win32.hwnd) {
+        if (const auto* controller = find_current_controller(); controller && controller->win32.deferred_binding) {
+            std::cout << "\t\tWindow binding deferred to the pipeline\n";
+        }
+        else if (config_.configuration().win32.hwnd) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", format_win32_config(config_.configuration().win32)));
         }
         break;
@@ -492,16 +495,10 @@ void Interactor::print_config()
     case InterfaceData::Controller::Type::Linux: {
         const auto& lnx = config_.configuration().lnx;
         const auto* controller = find_current_controller();
-        std::string_view socket;
-        if (controller && controller->lnx.screencap == "Weston") {
-            if (lnx.weston_socket_path) {
-                socket = *lnx.weston_socket_path;
-            }
-        }
-        else if (controller && needs_wayland_socket(controller->lnx)) {
-            socket = controller->lnx.wlr_socket_path.empty() ? lnx.wlr_socket_path : controller->lnx.wlr_socket_path;
-        }
-        if (!socket.empty()) {
+        const auto& socket = controller && controller->lnx.screencap == "Weston"      ? lnx.weston_socket_path
+                             : controller && !controller->lnx.wlr_socket_path.empty() ? controller->lnx.wlr_socket_path
+                                                                                      : lnx.wlr_socket_path;
+        if (controller && needs_wayland_socket(controller->lnx) && !socket.empty()) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", MaaPiCliTerminal::sanitize(socket)));
         }
         if (lnx.uinput_screen_width != 0 || lnx.uinput_screen_height != 0) {
@@ -819,19 +816,13 @@ bool Interactor::select_controller()
         index = 0;
     }
     const auto& controller = all_controllers[index];
-    if (controller.type == InterfaceData::Controller::Type::Browser) {
-        const auto& settings = config_.configuration();
-        auto browser = resolve_browser(controller.browser, settings.controller.name == controller.name ? settings.browser : std::nullopt);
-        if (!configure_browser(browser, true)) {
-            return false;
-        }
-        browser.target_id.clear();
-        config_.configuration().browser = make_browser_profile(browser);
+
+    if (controller.type == InterfaceData::Controller::Type::Browser && !select_browser(controller.browser, false)) {
+        return false;
     }
     if (controller.type == InterfaceData::Controller::Type::HarmonyOS && !select_harmonyos()) {
         return false;
     }
-
     if (controller.type == InterfaceData::Controller::Type::IOS && config_.configuration().controller.name != controller.name) {
         config_.configuration().ios = { };
     }
@@ -839,9 +830,9 @@ bool Interactor::select_controller()
     config_.configuration().controller.type = controller.type;
 
     switch (controller.type) {
+    case InterfaceData::Controller::Type::Win32ChildSession:
     case InterfaceData::Controller::Type::Browser:
     case InterfaceData::Controller::Type::HarmonyOS:
-    case InterfaceData::Controller::Type::Win32ChildSession:
     case InterfaceData::Controller::Type::Custom:
         return true;
     case InterfaceData::Controller::Type::Adb:
@@ -916,143 +907,126 @@ bool Interactor::select_controller()
     return true;
 }
 
-bool Interactor::configure_browser(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser, bool edit)
+bool Interactor::select_harmonyos()
 {
-    using MAA_PROJECT_INTERFACE_NS::BrowserConnection;
-    const auto read_setting = [&](const std::string& prompt, std::string& setting) {
-        auto answer = read_line(prompt);
-        if (!answer) {
-            input_aborted_ = true;
-            return false;
-        }
-        setting = std::move(*answer);
-        return true;
-    };
-
-    if (browser.project.connection == BrowserConnection::Endpoint) {
-        if (browser.project.endpoint || (!edit && MAA_PROJECT_INTERFACE_NS::is_browser_endpoint(browser.endpoint))) {
-            return true;
-        }
-        while (read_setting("Browser CDP endpoint: ", browser.endpoint)) {
-            if (MAA_PROJECT_INTERFACE_NS::is_browser_endpoint(browser.endpoint)) {
-                return true;
-            }
-            std::cout << "Enter a browser HTTP debug URL or a browser WebSocket endpoint.\n";
-        }
+    auto list = MaaToolkitHarmonyOSDeviceListCreate();
+    OnScopeLeave([&]() { MaaToolkitHarmonyOSDeviceListDestroy(list); });
+    if (!MaaToolkitHarmonyOSDeviceFind(list) || !MaaToolkitHarmonyOSDeviceListSize(list)) {
+        std::cout << "No online HarmonyOS devices found. Check HDC and the device connection.\n";
         return false;
     }
-    if (!edit) {
-        return true;
-    }
-    if (browser.project.connection == BrowserConnection::Launch
-        && !read_setting("Browser executable (empty to detect automatically): ", browser.executable)) {
-        return false;
-    }
-    return read_setting("Browser user data directory (empty for the default): ", browser.user_data_dir);
-}
-
-bool Interactor::select_browser_page(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser)
-{
-    const auto title_filter = MAA_NS::regex_valid(MAA_NS::to_u16(browser.project.title_regex.value_or("")));
-    const auto url_filter = MAA_NS::regex_valid(MAA_NS::to_u16(browser.project.url_regex.value_or("")));
-    if (!title_filter || !url_filter) {
-        LogError << "Invalid browser page filter";
-        return false;
-    }
-
-    const auto connection = MAA_PROJECT_INTERFACE_NS::make_browser_connection(browser);
-    const std::unique_ptr<MaaToolkitBrowserPageList, decltype(&MaaToolkitBrowserPageListDestroy)> pages(
-        MaaToolkitBrowserPageListCreate(),
-        &MaaToolkitBrowserPageListDestroy);
-    if (!pages || !MaaToolkitBrowserPageFindAll(&connection, pages.get())) {
-        std::cout << "Unable to discover browser pages.\n";
-        return false;
-    }
-
-    struct Page
-    {
-        std::string id;
-        std::string title;
-        std::string url;
-    };
-
-    std::vector<Page> matches;
-    try {
-        for (MaaSize index = 0; index < MaaToolkitBrowserPageListSize(pages.get()); ++index) {
-            const auto* page = MaaToolkitBrowserPageListAt(pages.get(), index);
-            Page candidate { MaaToolkitBrowserPageGetTargetId(page),
-                             MaaToolkitBrowserPageGetTitle(page),
-                             MaaToolkitBrowserPageGetUrl(page) };
-            if (candidate.id.empty() || !boost::regex_search(MAA_NS::to_u16(candidate.title), *title_filter)
-                || !boost::regex_search(MAA_NS::to_u16(candidate.url), *url_filter)) {
-                continue;
-            }
-            if (candidate.id == browser.target_id) {
-                return true;
-            }
-            matches.push_back(std::move(candidate));
-        }
-    }
-    catch (const std::runtime_error& error) {
-        LogError << "Unable to match browser page filters" << error.what();
-        return false;
-    }
-    if (matches.empty()) {
-        std::cout << "No browser page matches the project's filters.\n";
-        return false;
-    }
-
-    std::cout << "### Select browser page ###\n";
-    for (size_t index = 0; index < matches.size(); ++index) {
-        const auto& page = matches[index];
+    const auto count = MaaToolkitHarmonyOSDeviceListSize(list);
+    std::cout << "### Select HarmonyOS device ###\n";
+    for (size_t i = 0; i < count; ++i) {
+        auto device = MaaToolkitHarmonyOSDeviceListAt(list, i);
         std::cout << MAA_NS::utf8_to_crt(
-            std::format("  {}. {} ({})\n", index + 1, MaaPiCliTerminal::sanitize(page.title), MaaPiCliTerminal::sanitize(page.url)));
+            std::format(
+                "\t{}. {} ({})\n",
+                i + 1,
+                MaaPiCliTerminal::sanitize(MaaToolkitHarmonyOSDeviceGetName(device)),
+                MaaPiCliTerminal::sanitize(MaaToolkitHarmonyOSDeviceGetHdcPath(device))));
     }
-    const auto selected = input(matches.size());
-    if (!selected) {
+    auto choice = input(count);
+    if (!choice) {
         input_aborted_ = true;
         return false;
     }
-    browser.target_id = std::move(matches[*selected - 1].id);
+    auto device = MaaToolkitHarmonyOSDeviceListAt(list, *choice - 1);
+    config_.configuration().harmonyos =
+        MAA_PROJECT_INTERFACE_NS::Configuration::HarmonyOSConfig { MaaToolkitHarmonyOSDeviceGetHdcPath(device),
+                                                                   MaaToolkitHarmonyOSDeviceGetHdcSerial(device) };
     return true;
 }
 
-bool Interactor::select_harmonyos()
+bool Interactor::select_browser(const json::object& browser, bool reconnect)
 {
-    const std::unique_ptr<MaaToolkitHarmonyOSDeviceList, decltype(&MaaToolkitHarmonyOSDeviceListDestroy)> devices(
-        MaaToolkitHarmonyOSDeviceListCreate(),
-        &MaaToolkitHarmonyOSDeviceListDestroy);
-    if (!devices || !MaaToolkitHarmonyOSDeviceFind(devices.get())) {
-        std::cout << "Unable to discover HarmonyOS devices. Check the HDC installation.\n";
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    auto& saved = config_.configuration().browser;
+    const auto mode = browser.get("connection", "Attach");
+    json::object local = browser;
+    local.erase("url_regex");
+    local.erase("title_regex");
+    local["connection"] = mode;
+    local["input"] = browser.get("input", "Mouse");
+    auto local_field = [&](const std::string& key, const std::string& prompt) {
+        auto value = saved.get("connection", "Attach") == mode ? saved.get(key, "") : std::string();
+        if (!reconnect || (key == "endpoint" && value.empty())) {
+            auto line = read_line(prompt);
+            if (!line) {
+                input_aborted_ = true;
+                return false;
+            }
+            value = *line;
+        }
+        if (!value.empty()) {
+            local[key] = value;
+        }
+        return true;
+    };
+    if (mode != "Endpoint" && !local_field("user_data_dir", "Browser user data directory (empty for default): ")) {
         return false;
     }
-    const auto count = MaaToolkitHarmonyOSDeviceListSize(devices.get());
-    if (count == 0) {
-        std::cout << "No online HarmonyOS devices found.\n";
+    if (mode == "Launch") {
+        if (!local_field("executable", "Browser executable (empty for automatic detection): ")) {
+            return false;
+        }
+        saved = std::move(local);
+        return true;
+    }
+    if (mode == "Endpoint" && !browser.contains("endpoint")
+        && (!local_field("endpoint", "CDP endpoint: ") || !local.contains("endpoint"))) {
         return false;
     }
-    std::cout << "### Select HarmonyOS device ###\n";
-    for (MaaSize index = 0; index < count; ++index) {
-        const auto* device = MaaToolkitHarmonyOSDeviceListAt(devices.get(), index);
+    auto title = MAA_NS::regex_valid(MAA_NS::to_u16(browser.get("title_regex", "")));
+    auto url = MAA_NS::regex_valid(MAA_NS::to_u16(browser.get("url_regex", "")));
+    if (!title || !url) {
+        LogError << "Invalid browser page filter";
+        return false;
+    }
+    auto params = browser_params(browser, local);
+    const auto connection = params.connection();
+    auto list = MaaToolkitBrowserPageListCreate();
+    OnScopeLeave([&]() { MaaToolkitBrowserPageListDestroy(list); });
+    if (!MaaToolkitBrowserPageFindAll(&connection, list)) {
+        LogError << "Failed to enumerate browser pages";
+        return false;
+    }
+    std::vector<const MaaToolkitBrowserPage*> pages;
+    for (size_t i = 0; i < MaaToolkitBrowserPageListSize(list); ++i) {
+        auto page = MaaToolkitBrowserPageListAt(list, i);
+        std::string name = MaaToolkitBrowserPageGetTitle(page);
+        std::string address = MaaToolkitBrowserPageGetUrl(page);
+        if (!boost::regex_search(MAA_NS::to_u16(name), *title) || !boost::regex_search(MAA_NS::to_u16(address), *url)) {
+            continue;
+        }
+        const auto* id = MaaToolkitBrowserPageGetTargetId(page);
+        if (reconnect && id == saved.get("target_id", "") && mode == saved.get("connection", "Attach")
+            && params.endpoint == saved.get("endpoint", "")) {
+            local["target_id"] = id;
+            saved = std::move(local);
+            return true;
+        }
+        pages.push_back(page);
+    }
+    if (pages.empty()) {
+        LogError << "No matching browser pages";
+        return false;
+    }
+    for (size_t i = 0; i < pages.size(); ++i) {
         std::cout << MAA_NS::utf8_to_crt(
             std::format(
-                "  {}. {} ({})\n",
-                index + 1,
-                MaaPiCliTerminal::sanitize(MaaToolkitHarmonyOSDeviceGetName(device)),
-                MaaPiCliTerminal::sanitize(MaaToolkitHarmonyOSDeviceGetHdcSerial(device))));
+                "\t{}. {} ({})\n",
+                i + 1,
+                MaaPiCliTerminal::sanitize(MaaToolkitBrowserPageGetTitle(pages[i])),
+                MaaPiCliTerminal::sanitize(MaaToolkitBrowserPageGetUrl(pages[i]))));
     }
-    const auto selected = input(count);
-    if (!selected) {
+    auto choice = input(pages.size());
+    if (!choice) {
         input_aborted_ = true;
         return false;
     }
-    const auto* device = MaaToolkitHarmonyOSDeviceListAt(devices.get(), *selected - 1);
-    MAA_PROJECT_INTERFACE_NS::Configuration::HarmonyOSDevice target { MaaToolkitHarmonyOSDeviceGetHdcPath(device),
-                                                                      MaaToolkitHarmonyOSDeviceGetHdcSerial(device) };
-    if (target.hdc_path.empty() || target.hdc_serial.empty()) {
-        return false;
-    }
-    config_.configuration().harmonyos = std::move(target);
+    local["target_id"] = MaaToolkitBrowserPageGetTargetId(pages[*choice - 1]);
+    saved = std::move(local);
     return true;
 }
 
@@ -1295,7 +1269,7 @@ bool Interactor::select_win32_hwnd(const MAA_PROJECT_INTERFACE_NS::InterfaceData
     using namespace MAA_PROJECT_INTERFACE_NS;
 
     config_.configuration().win32 = { };
-    if (win32_config.deferred_binding.value_or(false)) {
+    if (win32_config.deferred_binding) {
         return true;
     }
     auto list_handle = MaaToolkitDesktopWindowListCreate();
@@ -1517,12 +1491,13 @@ bool Interactor::select_linux(const MAA_PROJECT_INTERFACE_NS::InterfaceData::Con
     const std::string input = normalize_linux_input_method(linux_config.input);
 
     if (linux_config.screencap == "Weston") {
-        if (lnx.weston_socket_path.value_or("").empty() && !select_weston()) {
+        if (!select_wayland_socket(lnx.weston_socket_path)) {
             return false;
         }
     }
     else if (
-        needs_wayland_socket(linux_config) && lnx.wlr_socket_path.empty() && linux_config.wlr_socket_path.empty() && !select_wlroots()) {
+        needs_wayland_socket(linux_config) && lnx.wlr_socket_path.empty() && linux_config.wlr_socket_path.empty()
+        && !select_wayland_socket(lnx.wlr_socket_path)) {
         return false;
     }
 
@@ -1595,40 +1570,7 @@ bool Interactor::input_uinput_width_height()
     return true;
 }
 
-bool Interactor::select_weston()
-{
-    const std::unique_ptr<MaaToolkitDesktopWindowList, decltype(&MaaToolkitDesktopWindowListDestroy)> sockets(
-        MaaToolkitDesktopWindowListCreate(),
-        &MaaToolkitDesktopWindowListDestroy);
-    if (!sockets || !MaaToolkitDesktopWindowFindAll(sockets.get())) {
-        return false;
-    }
-    std::vector<std::string> paths;
-    for (MaaSize index = 0; index < MaaToolkitDesktopWindowListSize(sockets.get()); ++index) {
-        const auto* item = MaaToolkitDesktopWindowListAt(sockets.get(), index);
-        std::string path = MaaToolkitDesktopWindowGetClassName(item);
-        if (!path.empty()) {
-            paths.push_back(std::move(path));
-        }
-    }
-    if (paths.empty()) {
-        std::cout << "No Wayland sockets found for Weston.\n";
-        return false;
-    }
-    std::cout << "### Select Weston socket ###\n";
-    for (size_t index = 0; index < paths.size(); ++index) {
-        std::cout << "  " << index + 1 << ". " << MAA_NS::utf8_to_crt(MaaPiCliTerminal::sanitize(paths[index])) << "\n";
-    }
-    const auto selected = input(paths.size());
-    if (!selected) {
-        input_aborted_ = true;
-        return false;
-    }
-    config_.configuration().lnx.weston_socket_path = std::move(paths[*selected - 1]);
-    return true;
-}
-
-bool Interactor::select_wlroots()
+bool Interactor::select_wayland_socket(std::string& socket)
 {
     std::cout << "### Select Wayland Socket ###\n\n";
 
@@ -1644,16 +1586,16 @@ bool Interactor::select_wlroots()
 
     switch (*selected) {
     case 1:
-        return select_wlroots_auto_detect();
+        return select_wayland_socket_auto_detect(socket);
 
     case 2:
-        return select_wlroots_manual_input();
+        return select_wayland_socket_manual_input(socket);
     }
 
     return false;
 }
 
-bool Interactor::select_wlroots_auto_detect()
+bool Interactor::select_wayland_socket_auto_detect(std::string& socket)
 {
     std::cout << "Finding sockets...\n\n";
 
@@ -1665,7 +1607,7 @@ bool Interactor::select_wlroots_auto_detect()
     size_t size = MaaToolkitDesktopWindowListSize(list_handle);
     if (size == 0) {
         std::cout << "No sockets found!\n\n";
-        return select_wlroots();
+        return select_wayland_socket(socket);
     }
 
     std::cout << "## Select Socket ##\n\n";
@@ -1687,26 +1629,24 @@ bool Interactor::select_wlroots_auto_detect()
         return false;
     }
     const size_t index = static_cast<size_t>(*selected - 1);
-    auto& wlr_config = config_.configuration().lnx;
 
     auto compositor = MaaToolkitDesktopWindowListAt(list_handle, index);
 
-    wlr_config.wlr_socket_path = MaaToolkitDesktopWindowGetClassName(compositor);
-
-    return true;
+    socket = MaaToolkitDesktopWindowGetClassName(compositor);
+    return !socket.empty();
 }
 
-bool Interactor::select_wlroots_manual_input()
+bool Interactor::select_wayland_socket_manual_input(std::string& socket)
 {
     auto socket_path = read_line("Please input Wayland socket path: ");
     if (!socket_path) {
         input_aborted_ = true;
         return false;
     }
-    config_.configuration().lnx.wlr_socket_path = *socket_path;
+    socket = *socket_path;
     std::cout << "\n";
 
-    return true;
+    return !socket.empty();
 }
 
 bool Interactor::select_resource()
@@ -2850,8 +2790,9 @@ bool Interactor::check_validity()
 
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::HarmonyOS) {
         const auto& device = config_.configuration().harmonyos;
-        return (device && !device->hdc_path.empty() && !device->hdc_serial.empty()) || select_harmonyos();
+        return device.valid() || select_harmonyos();
     }
+
     if (config_.configuration().controller.type == InterfaceData::Controller::Type::Win32 && !config_.configuration().win32.hwnd) {
         auto& name = config_.configuration().controller.name;
         auto controller_iter = std::ranges::find(config_.interface_data().controller, name, std::mem_fn(&InterfaceData::Controller::name));
@@ -2887,17 +2828,17 @@ bool Interactor::check_validity()
         const auto& controller_lnx = controller->lnx;
         const std::string input = normalize_linux_input_method(controller_lnx.input);
         const bool weston = controller_lnx.screencap == "Weston";
-        const bool needs_weston = weston && lnx.weston_socket_path.value_or("").empty();
         const bool needs_wlr_socket =
-            !weston && lnx.wlr_socket_path.empty() && controller_lnx.wlr_socket_path.empty() && needs_wayland_socket(controller_lnx);
+            weston ? lnx.weston_socket_path.empty()
+                   : lnx.wlr_socket_path.empty() && controller_lnx.wlr_socket_path.empty() && needs_wayland_socket(controller_lnx);
         const bool needs_eis_socket = lnx.eis_socket_path.empty() && input == "Libei";
         const bool needs_uinput_dimensions = input == "UInput" && (lnx.uinput_screen_width <= 0 || lnx.uinput_screen_height <= 0);
-        if (needs_weston || needs_wlr_socket || needs_eis_socket || needs_uinput_dimensions) {
+        if (needs_wlr_socket || needs_eis_socket || needs_uinput_dimensions) {
             if (!select_linux(controller_lnx)) {
                 return false;
             }
 
-            const bool wlr_socket_missing = needs_wlr_socket && lnx.wlr_socket_path.empty();
+            const bool wlr_socket_missing = needs_wlr_socket && (weston ? lnx.weston_socket_path : lnx.wlr_socket_path).empty();
             const bool eis_socket_missing = needs_eis_socket && lnx.eis_socket_path.empty();
             const bool uinput_dimensions_missing =
                 needs_uinput_dimensions && (lnx.uinput_screen_width <= 0 || lnx.uinput_screen_height <= 0);

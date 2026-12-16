@@ -8,8 +8,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "BrowserConfig.h"
-#include "MaaUtils/Encoding.h"
 #include "MaaUtils/Logger.h"
 #include "MaaUtils/Platform.h"
 
@@ -61,27 +59,13 @@ std::optional<InterfaceData> deserialize_interface(const json::value& json)
     }
 
     for (const auto& controller : json.at("controller").as_array()) {
-        const auto options = controller.get("win32", json::object { });
-        if (options.get("deferred_binding", false) && (options.contains("class_regex") || options.contains("window_regex"))) {
-            LogError << "Deferred Win32 binding cannot have an initial window filter";
-            return std::nullopt;
-        }
-        if (!controller.contains("browser") || controller.at("browser").is_null()) {
+        if (!controller.contains("win32")) {
             continue;
         }
-        for (const auto& [key, value] : controller.at("browser").as_object()) {
-            static constexpr std::array<std::string_view, 9> properties { "connection", "input",    "url",       "headless",   "width",
-                                                                          "height",     "endpoint", "url_regex", "title_regex" };
-            if (std::ranges::find(properties, key) == properties.end()) {
-                LogError << "Unknown project browser option" << VAR(key);
-                return std::nullopt;
-            }
-            if ((key == "width" || key == "height") && value.is_number()) {
-                const auto size = value.as_double();
-                if (size < 1 || size > 16384 || size != static_cast<int>(size)) {
-                    return std::nullopt;
-                }
-            }
+        const auto& win32 = controller.at("win32");
+        if (win32.get("deferred_binding", false) && (win32.contains("class_regex") || win32.contains("window_regex"))) {
+            LogError << "win32.deferred_binding cannot be combined with initial window filters";
+            return std::nullopt;
         }
     }
     return json.as<InterfaceData>();
@@ -278,22 +262,39 @@ bool validate_display_options(const InterfaceData::Controller& controller)
     return false;
 }
 
-bool validate_browser(const InterfaceData::Controller::BrowserConfig& browser)
+bool validate_browser_options(const json::object& browser)
 {
-    using Connection = InterfaceData::Controller::BrowserConfig::Connection;
-    if (browser.connection == Connection::Launch) {
-        static const boost::regex url_pattern(R"(^https?://[^/\s]+)");
-        const auto valid_dimension = [](std::optional<int> size) {
-            return !size || (*size > 0 && *size <= 16384);
-        };
-        return browser.url && boost::regex_search(*browser.url, url_pattern) && !browser.endpoint && !browser.url_regex
-               && !browser.title_regex && browser.width.has_value() == browser.height.has_value() && valid_dimension(browser.width)
-               && valid_dimension(browser.height);
+    const auto mode = browser.get("connection", "");
+    const auto input = browser.get("input", "");
+    if ((browser.contains("input") && input != "Mouse" && input != "Touch")
+        || (browser.contains("connection") && mode != "Launch" && mode != "Attach" && mode != "Endpoint")) {
+        return false;
     }
-    return !browser.url && !browser.headless && !browser.width && !browser.height
-           && (!browser.endpoint || (browser.connection == Connection::Endpoint && is_browser_endpoint(*browser.endpoint)))
-           && (!browser.url_regex || MAA_NS::regex_valid(MAA_NS::to_u16(*browser.url_regex)))
-           && (!browser.title_regex || MAA_NS::regex_valid(MAA_NS::to_u16(*browser.title_regex)));
+    for (const auto& [key, value] : browser) {
+        if (key == "connection" || key == "input") {
+            continue;
+        }
+        if (mode == "Launch") {
+            if (key == "width" || key == "height") {
+                if (!value.is_number() || value.as_double() < 1 || value.as_double() > 16384 || value.as_double() != value.as_integer()) {
+                    return false;
+                }
+            }
+            else if (!((key == "headless" && value.is_boolean()) || (key == "url" && value.is_string()))) {
+                return false;
+            }
+        }
+        else if (!value.is_string() || (key != "url_regex" && key != "title_regex" && !(mode == "Endpoint" && key == "endpoint"))) {
+            return false;
+        }
+    }
+    if (mode == "Launch") {
+        const auto url = browser.get("url", "");
+        static const boost::regex launch_url(R"(^https?://[^/\s]+)");
+        return boost::regex_search(url, launch_url) && browser.contains("width") == browser.contains("height");
+    }
+    static const boost::regex endpoint(R"(^(http://[^/@?#\s]+(/(json/version)?)?|ws://[^/@?#\s]+/devtools/browser(/[^#\s]+)?)$)");
+    return !browser.contains("endpoint") || boost::regex_match(browser.get("endpoint", ""), endpoint);
 }
 
 bool validate_linux_options(const InterfaceData::Controller& controller)
@@ -310,9 +311,8 @@ bool validate_linux_options(const InterfaceData::Controller& controller)
         return false;
     }
 
-    if ((controller.lnx.screencap == "Wlr" || controller.lnx.screencap == "ExtImage"
-         || (controller.lnx.input == "Wlr" && controller.lnx.screencap != "Weston"))
-        && controller.lnx.wlr_socket_path.empty()) {
+    if ((controller.lnx.screencap == "Wlr" || controller.lnx.screencap == "ExtImage" || controller.lnx.input == "Wlr")
+        && controller.lnx.screencap != "Weston" && controller.lnx.wlr_socket_path.empty()) {
         LogError << "Linux Wlr or ExtImage requires linux.wlr_socket_path" << VAR(controller.name);
         return false;
     }
@@ -486,11 +486,11 @@ bool validate_interface(InterfaceData& data)
                 return false;
             }
         }
-        if (ctrl.type == InterfaceData::Controller::Type::Browser && ctrl.browser && !validate_browser(*ctrl.browser)) {
-            LogError << "Invalid Browser settings or page filters" << VAR(ctrl.name);
+        if (!validate_display_options(ctrl)) {
             return false;
         }
-        if (!validate_display_options(ctrl)) {
+        if (ctrl.type == InterfaceData::Controller::Type::Browser && !validate_browser_options(ctrl.browser)) {
+            LogError << "Invalid Browser options" << VAR(ctrl.name);
             return false;
         }
         if (ctrl.type == InterfaceData::Controller::Type::Linux && !validate_linux_options(ctrl)) {
@@ -499,8 +499,8 @@ bool validate_interface(InterfaceData& data)
     }
 
     std::erase_if(data.controller, [](const auto& ctrl) {
-        if (ctrl.type == InterfaceData::Controller::Type::Win32ChildSession) {
-            return host_platform() != "windows";
+        if (ctrl.type == InterfaceData::Controller::Type::Win32ChildSession && host_platform() != "windows") {
+            return true;
         }
         return ctrl.platforms && std::ranges::find(*ctrl.platforms, host_platform()) == ctrl.platforms->end();
     });
@@ -685,18 +685,8 @@ std::optional<Configuration> Parser::parse_config(const json::value& json)
 
     // An unset selection serializes as null. Treat it as an absent override,
     // preserving [] as the explicit selection that disables every pretask.
-    if (normalized_json.is_object()) {
-        for (const auto* field : { "enabled_pretask", "harmonyos", "browser" }) {
-            if (normalized_json.contains(field) && normalized_json.at(field).is_null()) {
-                normalized_json.erase(field);
-            }
-        }
-        if (normalized_json.contains("linux") && normalized_json.at("linux").is_object()) {
-            auto& linux_config = normalized_json["linux"].as_object();
-            if (linux_config.contains("weston_socket_path") && linux_config.at("weston_socket_path").is_null()) {
-                linux_config.erase("weston_socket_path");
-            }
-        }
+    if (normalized_json.is_object() && normalized_json.contains("enabled_pretask") && normalized_json["enabled_pretask"].is_null()) {
+        normalized_json.erase("enabled_pretask");
     }
 
     std::string error_key;

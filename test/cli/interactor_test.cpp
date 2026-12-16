@@ -205,6 +205,137 @@ void test_project_targets()
     std::filesystem::remove_all(root);
 }
 
+void test_controller_declarations()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    auto project = json::parse(R"({
+        "interface_version":2,
+        "controller":[{"name":"cold","type":"Win32","win32":{"deferred_binding":true}},
+                      {"name":"desktop","type":"Win32ChildSession"},
+                      {"name":"hdc","type":"HarmonyOS"},
+                      {"name":"web","type":"Browser","browser":{"connection":"Launch","url":"https://example.org","width":800,"height":600,"headless":true,"input":"Touch"}},
+                      {"name":"existing","type":"Browser","browser":{"connection":"Endpoint","endpoint":"http://localhost:9222"}}],
+        "agent":{"child_exec":"agent"},
+        "resource":[{"name":"default","path":["resource"]}],"task":[{"name":"run","entry":"Run"}]})")
+                       .value();
+    for (auto key : { "class_regex", "window_regex" }) {
+        auto invalid = project;
+        invalid["controller"][0]["win32"][key] = "";
+        require(!Parser::parse_interface(invalid), "even an empty regex conflicts with deferred binding");
+    }
+    auto invalid = project;
+    invalid["controller"][3]["browser"].erase("width");
+    require(!Parser::parse_interface(invalid), "Launch requires paired dimensions");
+    invalid = project;
+    invalid["controller"][3]["browser"]["url"] = "https://";
+    require(!Parser::parse_interface(invalid), "Launch requires a host");
+    invalid = project;
+    invalid["controller"][4]["browser"]["endpoint"] = "ws://localhost:9222/devtools/page/1";
+    require(!Parser::parse_interface(invalid), "Endpoint requires a browser endpoint, not a page websocket");
+    invalid = project;
+    invalid["controller"][3]["browser"]["executable"] = "chrome";
+    require(!Parser::parse_interface(invalid), "The browser executable is local to the client");
+    const auto root = unique_temp_directory();
+    const auto user = root / "user";
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "interface.json") << project;
+    Configurator cli;
+    require(cli.load(root, user), "load PI 2.13 controllers");
+    auto& config = cli.configuration();
+    config.resource = "default";
+    config.task.emplace_back().name = "run";
+    config.controller.name = "cold";
+    config.win32.hwnd = &cli;
+    const auto cold = cli.generate_runtime();
+    auto* win = cold ? std::get_if<RuntimeParam::Win32Param>(&cold->controller_param) : nullptr;
+    require(win && win->deferred_binding && !win->hwnd, "cold start ignores an old HWND");
+    require(
+        cold && !json::parse(cold->agent.at(0).env_vars.at("PI_CONTROLLER"))->at("win32").contains("class_regex"),
+        "deferred binding must not serialize an initial filter");
+    config.controller.name = "desktop";
+    const auto desktop = cli.generate_runtime();
+#ifdef _WIN32
+    require(
+        desktop && std::holds_alternative<RuntimeParam::Win32ChildSessionParam>(desktop->extended_controller_param),
+        "child desktop needs no window");
+#else
+    require(!desktop, "child desktop is Windows only");
+#endif
+    config.controller.name = "hdc";
+    config.harmonyos = Configuration::HarmonyOSConfig { "hdc", "" };
+    require(!cli.generate_runtime(), "HDC serial is required");
+    config.harmonyos.hdc_serial = "test-serial";
+    require(cli.save(user), "save HDC selection");
+    Configurator restored;
+    require(restored.load(root, user), "reload HDC selection");
+    auto hdc = restored.generate_runtime();
+    require(
+        hdc && std::get<Configuration::HarmonyOSConfig>(hdc->extended_controller_param).hdc_serial == "test-serial"
+            && hdc->agent.at(0).env_vars.at("PI_CONTROLLER").find("hdc_serial") == std::string::npos,
+        "HDC selection stays local");
+    config.controller.name = "web";
+    config.browser = { { "target_id", "old" }, { "url", "https://other.invalid" }, { "executable", "chrome" } };
+    const auto launch = cli.generate_runtime();
+    auto* browser = launch ? std::get_if<RuntimeParam::BrowserParam>(&launch->extended_controller_param) : nullptr;
+    require(
+        browser && browser->mode == MaaBrowserConnectionMode_Launch && browser->target_id.empty() && browser->url == "https://example.org"
+            && browser->headless && browser->input == MaaBrowserInputMethod_Touch && browser->width == 800 && browser->height == 600
+            && browser->executable == "chrome",
+        "Launch combines project settings with local browser path");
+    config.controller.name = "existing";
+    config.browser = { { "endpoint", "http://other.invalid" }, { "target_id", "tab" } };
+    const auto existing = cli.generate_runtime();
+    browser = existing ? std::get_if<RuntimeParam::BrowserParam>(&existing->extended_controller_param) : nullptr;
+    require(
+        browser && browser->endpoint == "http://localhost:9222" && browser->target_id == "tab"
+            && browser->input == MaaBrowserInputMethod_Mouse,
+        "use the declared endpoint");
+    std::filesystem::remove_all(root);
+}
+
+void test_browser_selection()
+{
+    using namespace MAA_PROJECT_INTERFACE_NS;
+    const auto root = unique_temp_directory();
+    const auto user = root / "user";
+    const auto profile = MaaNS::path_to_utf8_string(root / "offline-profile");
+    std::filesystem::create_directories(user / "config");
+    std::ofstream(root / "interface.json") << R"({
+        "interface_version":2,
+        "controller":[{"name":"previous","type":"Adb"},{"name":"web","type":"Browser"}],
+        "resource":[{"name":"default","path":["resource"]}],
+        "task":[{"name":"run","entry":"Run"}],
+        "pretask":{"exec":"/bin/sh","args":["-c","echo ready >> runs.txt"]}
+    })";
+    std::ofstream(user / "config/maa_pi_config.json") << R"({
+        "controller":{"name":"previous"},"resource":"default","task":[{"name":"run"}]
+    })";
+    {
+        // A failed switch followed by a successful resource selection must not save the failed controller.
+        StreamRedirector streams("1\n2\n" + profile + "\n2\n8\n");
+        Interactor interactor(user);
+        require(interactor.load(root) && interactor.interact(), "failed page discovery should return to the menu");
+    }
+    Configurator restored;
+    require(restored.load(root, user), "reload after a failed controller switch");
+    auto& config = restored.configuration();
+    require(config.controller.name == "previous" && config.browser.empty(), "keep the original controller if discovery failed");
+#ifndef _WIN32
+    config.controller.name = "web";
+    config.browser = { { "user_data_dir", profile }, { "target_id", "saved" } };
+    require(restored.save(user), "save an offline browser profile");
+    {
+        StreamRedirector streams;
+        Interactor interactor(user);
+        require(interactor.load(root) && !interactor.run(), "an offline profile cannot reconnect");
+    }
+    std::ifstream runs(root / "runs.txt");
+    require(std::string(std::istreambuf_iterator<char>(runs), { }) == "ready\n", "run pretasks once before reconnecting to the browser");
+    runs.close();
+#endif
+    std::filesystem::remove_all(root);
+}
+
 void test_gamepad()
 {
     using namespace MAA_PROJECT_INTERFACE_NS;
@@ -293,8 +424,10 @@ void test_cancellation(const std::filesystem::path& library)
     std::filesystem::create_directories(root / "resource/pipeline");
     std::ofstream(root / "resource/pipeline/input.json") << R"({
         "PressKey":{"recognition":"DirectHit","action":"ClickKey","key":4,"post_delay":10000,
-          "focus":{"Node.PipelineNode.Cancelled":{"content":"Cancelled {name}","display":"toast"},
-                   "Node.PipelineNode.Failed":{"content":"Failed {name}","display":"toast"}}},
+            "focus":{"Node.PipelineNode.Cancelled":{"content":"cancelled-{name}","display":"toast"},
+                     "Node.PipelineNode.Failed":{"content":"wrong-failure","display":"toast"}}},
+        "NoTemplate":{"recognition":"DirectHit","action":"ClickKey","key":4,"post_delay":10000,
+            "focus":{"Node.PipelineNode.Failed":{"content":"wrong-failure","display":"toast"}}},
         "Queued":{"recognition":"DirectHit","action":"ClickKey","key":3}
     })";
     RuntimeParam runtime;
@@ -304,9 +437,13 @@ void test_cancellation(const std::filesystem::path& library)
     runtime.task = { { "key", "PressKey", json::object { } }, { "queued", "Queued", json::object { } } };
     const auto original = std::filesystem::current_path();
     std::filesystem::current_path(root);
-    for (bool startup : { true, false }) {
+    for (std::string_view phase : { "startup", "PressKey", "NoTemplate" }) {
+        const bool startup = phase == "startup";
         if (startup) {
             std::ofstream("hold-connect").put('\n');
+        }
+        else {
+            runtime.task.front().entry = phase;
         }
         RunCancellation cancellation;
         require(!cancellation.request(130), "an idle run must reject cancellation");
@@ -318,13 +455,16 @@ void test_cancellation(const std::filesystem::path& library)
             }
             std::ofstream("release-connect").put('\n');
         });
-        StreamRedirector output;
+        StreamRedirector streams;
         const bool completed = Runner::run(runtime, &cancellation);
         interrupt.join();
-        require(
-            (output.output().str().find("[focus:toast] Cancelled PressKey") != std::string::npos) == !startup
-                && output.output().str().find("[focus:toast] Failed PressKey") == std::string::npos,
-            "task cancellation emits the matching focus toast");
+        if (!startup) {
+            const auto output = streams.output().str();
+            require(
+                (output.find("[focus:toast] cancelled-PressKey") != std::string::npos) == (phase == "PressKey")
+                    && output.find("[focus:toast] wrong-failure") == std::string::npos,
+                "match the node cancellation template only");
+        }
         require(
             accepted && !completed && cancellation.exit_code() == 130,
             "cancel during connection or a task and keep the first exit code");
@@ -332,6 +472,7 @@ void test_cancellation(const std::filesystem::path& library)
             std::filesystem::exists("last-key") != startup && !std::filesystem::exists("queued-key"),
             "cancellation must stop subsequent actions");
         require(std::filesystem::remove("released"), "cancellation must release the controller");
+        std::filesystem::remove("last-key");
         std::filesystem::remove("hold-connect");
     }
     std::filesystem::current_path(original);
@@ -436,43 +577,27 @@ void test_linux_capture_methods()
             overridden && std::get<RuntimeParam::LinuxParam>(overridden->controller_param).wlr_socket_path == "wayland-1",
             "a saved socket must not override the project");
     }
-    std::ofstream(root / "interface.json") << R"({
-        "interface_version":2,
-        "controller":[{"name":"weston","type":"Linux","linux":{"screencap":"Weston","input":"Wlr"}}],
-        "resource":[{"name":"default","path":["resource"]}],
-        "task":[{"name":"start","entry":"Start"}]
-    })";
+    std::ofstream(root / "interface.json") << R"({"interface_version":2,
+        "controller":[{"name":"device","type":"Linux","linux":{"screencap":"Weston","input":"Wlr"}}],
+        "resource":[{"name":"default","path":["resource"]}],"task":[{"name":"run","entry":"Run"}]})";
     Configurator weston;
-    if (const bool loaded = weston.load(root, root / "weston-user"); loaded) {
-        weston.configuration().resource = "default";
-        weston.configuration().controller.name = "weston";
-        weston.configuration().task.emplace_back().name = "start";
-        require(!weston.generate_runtime(), "Weston requires a socket selected locally");
-        weston.configuration().lnx.weston_socket_path = "/run/user/1000/wayland-1";
-        const auto runtime = weston.generate_runtime();
-        const auto* linux_config = runtime ? std::get_if<RuntimeParam::LinuxParam>(&runtime->controller_param) : nullptr;
-        require(
-            linux_config && linux_config->screencap == MaaLinuxScreencapMethod_Weston && linux_config->input == MaaLinuxInputMethod_Wlr
-                && linux_config->weston_socket_path == "/run/user/1000/wayland-1",
-            "Weston supplies the configured socket and keeps the project's Wlr input method");
-        weston.configuration().lnx.wlr_socket_path = "/run/user/1000/stale-wlr";
-        require(weston.save(root / "weston-user"), "save the Weston socket selection");
-        StreamRedirector streams;
-        Interactor cli(root / "weston-user");
-        if (cli.load(root)) {
-            cli.print_config();
-            const auto summary = streams.output().str();
-            require(
-                summary.find("/run/user/1000/wayland-1") != std::string::npos && summary.find("stale-wlr") == std::string::npos,
-                "the configuration summary shows the active Weston socket");
-        }
-        else {
-            require(false, "load the saved Weston configuration");
-        }
-    }
-    else {
-        require(false, "load the Weston declaration");
-    }
+    require(weston.load(root, user), "Weston shares its socket with Wlr input");
+    auto& config = weston.configuration();
+    config.controller.name = "device";
+    config.resource = "default";
+    config.task.emplace_back().name = "run";
+    config.lnx.wlr_socket_path = "wrong";
+    require(!weston.generate_runtime(), "require a local Weston socket");
+    config.lnx.weston_socket_path = "wayland-2";
+    require(weston.save(user), "save Weston selection");
+    Configurator restored;
+    require(restored.load(root, user), "reload Weston selection");
+    auto run = restored.generate_runtime();
+    auto* linux_param = run ? std::get_if<RuntimeParam::LinuxParam>(&run->controller_param) : nullptr;
+    require(
+        linux_param && linux_param->screencap == MaaLinuxScreencapMethod_Weston && linux_param->weston_socket_path == "wayland-2"
+            && linux_param->wlr_socket_path.empty(),
+        "use only the selected Weston socket");
     std::filesystem::remove_all(root);
 }
 
@@ -882,6 +1007,8 @@ int main(int argc, char** argv)
     const std::filesystem::path fixture_dir = MAAPICLI_TEST_FIXTURE_DIR;
     test_custom_controller();
     test_project_targets();
+    test_controller_declarations();
+    test_browser_selection();
     test_gamepad();
     test_adb_device();
     test_macos_input_methods();

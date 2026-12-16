@@ -261,9 +261,9 @@ jobs:
 
                   if [[ "${{ runner.os }}" == "Windows" ]]; then
                       executable=MaaPiCli.exe
-                      for component in MaaWin32ControlUnit.dll MaaIpcControlUnit.dll MaaControllerProvider.exe; do
-                          if [[ ! -f "package/bin/$component" ]]; then
-                              echo "Windows package is missing $component" >&2
+                      for provider_file in MaaControllerProvider.exe MaaIpcControlUnit.dll MaaWin32ControlUnit.dll; do
+                          if [[ ! -f "package/bin/$provider_file" ]]; then
+                              echo "Windows package is missing $provider_file for the child desktop" >&2
                               exit 1
                           fi
                       done

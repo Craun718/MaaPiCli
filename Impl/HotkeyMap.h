@@ -15,8 +15,8 @@ enum class KeycodeSet
 {
     Win32Vk,    // Win32 Virtual-Key codes (Win32, Gamepad, Linux with use_win32_vk_code)
     LinuxEvdev, // Linux evdev scan codes (Linux default input methods)
-    HarmonyOS,  // Android keycodes for single-key presses
     Android,    // Android keycodes (Adb, IOS)
+    HarmonyOS,  // Android keycodes without held modifiers
     MacVirtual, // macOS virtual key codes (MacOS, PlayCover)
 };
 

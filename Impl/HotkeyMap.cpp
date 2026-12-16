@@ -170,9 +170,6 @@ std::string trim(const std::string& s)
 
 const KeyEntry* find_entry(const std::string& token, KeycodeSet set)
 {
-    if (set == KeycodeSet::HarmonyOS) {
-        set = KeycodeSet::Android;
-    }
     auto lower = to_lower(token);
     for (const auto& entry : kKeys) {
         auto canonical = to_lower(std::string(entry.canonical));
@@ -188,10 +185,10 @@ const KeyEntry* find_entry(const std::string& token, KeycodeSet set)
         if (!matched) {
             continue;
         }
-        int code = set == KeycodeSet::Win32Vk      ? entry.win32
-                   : set == KeycodeSet::LinuxEvdev ? entry.evdev
-                   : set == KeycodeSet::Android    ? entry.android
-                                                   : entry.mac;
+        int code = set == KeycodeSet::Win32Vk                                     ? entry.win32
+                   : set == KeycodeSet::LinuxEvdev                                ? entry.evdev
+                   : (set == KeycodeSet::Android || set == KeycodeSet::HarmonyOS) ? entry.android
+                                                                                  : entry.mac;
         if (code == kInvalid) {
             return nullptr;
         }
@@ -250,7 +247,7 @@ std::optional<Combo> parse(const std::string& combo, KeycodeSet set)
     if (tokens.empty() || std::any_of(tokens.begin(), tokens.end(), [](const std::string& t) { return t.empty(); })) {
         return std::nullopt;
     }
-    if (tokens.size() > 3 || (set == KeycodeSet::HarmonyOS && tokens.size() != 1)) { // primary + at most modifier1/modifier2
+    if (tokens.size() > 3 || (set == KeycodeSet::HarmonyOS && tokens.size() > 1)) { // primary + at most modifier1/modifier2
         return std::nullopt;
     }
 
