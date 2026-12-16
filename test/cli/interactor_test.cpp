@@ -292,7 +292,9 @@ void test_cancellation(const std::filesystem::path& library)
     const auto root = unique_temp_directory();
     std::filesystem::create_directories(root / "resource/pipeline");
     std::ofstream(root / "resource/pipeline/input.json") << R"({
-        "PressKey":{"recognition":"DirectHit","action":"ClickKey","key":4,"post_delay":10000},
+        "PressKey":{"recognition":"DirectHit","action":"ClickKey","key":4,"post_delay":10000,
+          "focus":{"Node.PipelineNode.Cancelled":{"content":"Cancelled {name}","display":"toast"},
+                   "Node.PipelineNode.Failed":{"content":"Failed {name}","display":"toast"}}},
         "Queued":{"recognition":"DirectHit","action":"ClickKey","key":3}
     })";
     RuntimeParam runtime;
@@ -316,8 +318,13 @@ void test_cancellation(const std::filesystem::path& library)
             }
             std::ofstream("release-connect").put('\n');
         });
+        StreamRedirector output;
         const bool completed = Runner::run(runtime, &cancellation);
         interrupt.join();
+        require(
+            (output.output().str().find("[focus:toast] Cancelled PressKey") != std::string::npos) == !startup
+                && output.output().str().find("[focus:toast] Failed PressKey") == std::string::npos,
+            "task cancellation emits the matching focus toast");
         require(
             accepted && !completed && cancellation.exit_code() == 130,
             "cancel during connection or a task and keep the first exit code");
@@ -429,9 +436,29 @@ void test_linux_capture_methods()
             overridden && std::get<RuntimeParam::LinuxParam>(overridden->controller_param).wlr_socket_path == "wayland-1",
             "a saved socket must not override the project");
     }
-    const auto weston = json::parse(
-        R"({"interface_version":2,"controller":[{"name":"device","type":"Linux","linux":{"screencap":"Weston"}}],"resource":[{"name":"default","path":["resource"]}]})");
-    require(weston && !Parser::parse_interface(*weston), "Weston is not a PI capture method");
+    std::ofstream(root / "interface.json") << R"({
+        "interface_version":2,
+        "controller":[{"name":"weston","type":"Linux","linux":{"screencap":"Weston","input":"Wlr"}}],
+        "resource":[{"name":"default","path":["resource"]}],
+        "task":[{"name":"start","entry":"Start"}]
+    })";
+    Configurator weston;
+    if (const bool loaded = weston.load(root, root / "weston-user"); loaded) {
+        weston.configuration().resource = "default";
+        weston.configuration().controller.name = "weston";
+        weston.configuration().task.emplace_back().name = "start";
+        require(!weston.generate_runtime(), "Weston requires a socket selected locally");
+        weston.configuration().lnx.weston_socket_path = "/run/user/1000/wayland-1";
+        const auto runtime = weston.generate_runtime();
+        const auto* linux_config = runtime ? std::get_if<RuntimeParam::LinuxParam>(&runtime->controller_param) : nullptr;
+        require(
+            linux_config && linux_config->screencap == MaaLinuxScreencapMethod_Weston && linux_config->input == MaaLinuxInputMethod_Wlr
+                && linux_config->weston_socket_path == "/run/user/1000/wayland-1",
+            "Weston supplies the configured socket and keeps the project's Wlr input method");
+    }
+    else {
+        require(false, "load the Weston declaration");
+    }
     std::filesystem::remove_all(root);
 }
 
@@ -572,7 +599,7 @@ void test_path_inputs_and_agent_environment(const std::filesystem::path& fixture
             require(
                 directory_path.is_absolute() && std::filesystem::equivalent(directory_path, user_dir),
                 "each agent should receive the absolute user directory captured at load, independent of its resource cwd");
-            require(agent.env_vars.at("PI_INTERFACE_VERSION") == "v2.12.1", "agents should receive the updated PI capability version");
+            require(agent.env_vars.at("PI_INTERFACE_VERSION") == "v2.13.0", "agents should receive the updated PI capability version");
         }
     }
     std::filesystem::remove_all(user_dir.parent_path());

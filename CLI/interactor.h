@@ -32,6 +32,10 @@ private:
 
     bool select_controller();
     bool select_adb();
+    bool select_harmonyos();
+    bool configure_browser(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser, bool edit);
+    bool select_browser_page(MAA_PROJECT_INTERFACE_NS::RuntimeParam::BrowserParam& browser);
+    bool select_weston();
     bool select_adb_auto_detect();
     bool select_adb_manual_input();
 
