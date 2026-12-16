@@ -354,7 +354,7 @@ bool Interactor::run()
         return false;
     }
 
-    if (auto* browser = std::get_if<RuntimeParam::BrowserParam>(&runtime->controller_param)) {
+    if (auto* browser = std::get_if<RuntimeParam::BrowserParam>(&runtime->extended_controller_param)) {
         if (!configure_browser(*browser, false) || !Runner::run_pretasks(runtime->pretask)) {
             return false;
         }

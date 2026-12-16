@@ -563,6 +563,11 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             cancellation->state_.compare_exchange_strong(expected, 0);
         }
     });
+    if (!std::holds_alternative<std::monostate>(param.controller_param)
+        && !std::holds_alternative<std::monostate>(param.extended_controller_param)) {
+        LogError << "A run accepts only one controller";
+        return false;
+    }
     const auto* p_adb_param = std::get_if<RuntimeParam::AdbParam>(&param.controller_param);
     if (p_adb_param) {
         constexpr std::string_view whitespace = " \t\r\n\v\f";
@@ -613,7 +618,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             adb_param.config.c_str(),
             adb_param.agent_path.c_str());
     }
-    else if (const auto* browser = std::get_if<RuntimeParam::BrowserParam>(&param.controller_param)) {
+    else if (const auto* browser = std::get_if<RuntimeParam::BrowserParam>(&param.extended_controller_param)) {
         if ((browser->project.connection != BrowserConnection::Launch && browser->target_id.empty())
             || (browser->project.connection == BrowserConnection::Launch && !browser->project.url)
             || (browser->project.connection == BrowserConnection::Endpoint && !is_browser_endpoint(browser->endpoint))) {
@@ -623,7 +628,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
         const auto connection = make_browser_connection(*browser);
         controller_handle = MaaBrowserControllerCreate(browser->target_id.c_str(), &connection, browser_input(*browser));
     }
-    else if (const auto* harmonyos = std::get_if<Configuration::HarmonyOSDevice>(&param.controller_param)) {
+    else if (const auto* harmonyos = std::get_if<Configuration::HarmonyOSDevice>(&param.extended_controller_param)) {
         controller_handle = MaaHarmonyOSControllerCreate(
             harmonyos->hdc_path.c_str(),
             harmonyos->hdc_serial.c_str(),
@@ -632,7 +637,7 @@ bool Runner::run(const RuntimeParam& param, RunCancellation* cancellation)
             "{}",
             "");
     }
-    else if (std::holds_alternative<RuntimeParam::ChildSessionParam>(param.controller_param)) {
+    else if (std::holds_alternative<RuntimeParam::ChildSessionParam>(param.extended_controller_param)) {
 #if defined(_WIN32)
         const std::unique_ptr<MaaStringBuffer, decltype(&MaaStringBufferDestroy)> credentials(
             MaaStringBufferCreate(),

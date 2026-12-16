@@ -1766,13 +1766,13 @@ std::optional<RuntimeParam> Configurator::generate_runtime() const
             LogError << "No HarmonyOS device selected";
             return std::nullopt;
         }
-        runtime.controller_param = *config_.harmonyos;
+        runtime.extended_controller_param = *config_.harmonyos;
         break;
     case InterfaceData::Controller::Type::Browser:
-        runtime.controller_param = resolve_browser(controller.browser, config_.browser);
+        runtime.extended_controller_param = resolve_browser(controller.browser, config_.browser);
         break;
     case InterfaceData::Controller::Type::Win32ChildSession:
-        runtime.controller_param = RuntimeParam::ChildSessionParam { };
+        runtime.extended_controller_param = RuntimeParam::ChildSessionParam { };
         break;
     case InterfaceData::Controller::Type::Custom: {
         const auto& custom = controller.custom.value();

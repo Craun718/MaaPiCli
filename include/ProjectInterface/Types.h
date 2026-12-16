@@ -763,11 +763,11 @@ struct RuntimeParam
         MaaLinuxInputMethod input = MaaLinuxInputMethod_None;
         std::string pipewire_source = "Gamescope";
         std::string wlr_socket_path;
-        std::string weston_socket_path;
         int uinput_screen_width = 0;
         int uinput_screen_height = 0;
         std::string eis_socket_path;
         bool use_win32_vk_code = false;
+        std::string weston_socket_path;
     };
 
     struct Task
@@ -794,19 +794,7 @@ struct RuntimeParam
         std::filesystem::path cwd;
     };
 
-    std::variant<
-        std::monostate,
-        AdbParam,
-        IOSParam,
-        Win32Param,
-        MacOSParam,
-        PlayCoverParam,
-        GamepadParam,
-        LinuxParam,
-        CustomParam,
-        BrowserParam,
-        Configuration::HarmonyOSDevice,
-        ChildSessionParam>
+    std::variant<std::monostate, AdbParam, IOSParam, Win32Param, MacOSParam, PlayCoverParam, GamepadParam, LinuxParam, CustomParam>
         controller_param;
     std::vector<std::filesystem::path> resource_path;
     size_t primary_resource_count = 0; // resource.path 加载数量，加载完成后、附加资源前校验 hash
@@ -817,6 +805,9 @@ struct RuntimeParam
 
     std::vector<Agent> agent;
     DisplayConfig display_config;
+
+    // Keep the public controller_param alternatives stable for exhaustive visitors.
+    std::variant<std::monostate, BrowserParam, Configuration::HarmonyOSDevice, ChildSessionParam> extended_controller_param;
 };
 
 MAA_PROJECT_INTERFACE_NS_END
