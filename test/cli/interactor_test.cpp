@@ -643,6 +643,11 @@ void test_preset_controller_filter(const std::filesystem::path& fixture_dir)
             require(output.find("unrestricted") != std::string::npos, "presets without controller restrictions should remain visible");
         }
 
+        const auto saved_json = json::open(user_dir / "config/maa_pi_config.json");
+        require(
+            saved_json && saved_json->is_object() && !saved_json->contains("last_welcome")
+                && !saved_json->contains("last_resolved_welcome"),
+            "empty welcome snapshots should be omitted from serialized configuration");
         const auto saved = Parser::parse_config(user_dir / "config/maa_pi_config.json");
         const auto expected_task = is_default ? "preset-task" : "original-task";
         require(
