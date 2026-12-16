@@ -864,8 +864,7 @@ int main()
     require(string_welcome_config_json.has_value(), "string welcome config fixture should parse as JSON");
     auto string_welcome_config = string_welcome_config_json ? Parser::parse_config(*string_welcome_config_json) : std::nullopt;
     require(
-        string_welcome_config
-            && string_welcome_config->last_welcome == std::vector<std::string> { "single-welcome" }
+        string_welcome_config && string_welcome_config->last_welcome == std::vector<std::string> { "single-welcome" }
             && string_welcome_config->last_resolved_welcome == std::vector<std::string> { "Single welcome" },
         "single-string welcome snapshots should parse as single-element vectors");
 
