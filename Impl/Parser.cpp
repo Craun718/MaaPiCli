@@ -689,6 +689,23 @@ std::optional<Configuration> Parser::parse_config(const json::value& json)
         normalized_json.erase("enabled_pretask");
     }
 
+    // interface_config.schema.json allows null, a single string, or a non-empty string array.
+    // Normalize null to absent and single strings to single-element arrays while keeping []
+    // readable for configs written by older MaaPiCli versions.
+    if (normalized_json.is_object()) {
+        for (const char* key : { "last_welcome", "last_resolved_welcome" }) {
+            if (!normalized_json.contains(key)) {
+                continue;
+            }
+            if (normalized_json[key].is_null()) {
+                normalized_json.erase(key);
+            }
+            else if (normalized_json[key].is_string()) {
+                normalized_json[key] = json::array { normalized_json[key].as_string() };
+            }
+        }
+    }
+
     std::string error_key;
     if (!Configuration().check_json(normalized_json, error_key)) {
         LogError << "json is not a Configuration" << VAR(error_key) << VAR(json);

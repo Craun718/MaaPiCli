@@ -1442,6 +1442,12 @@ bool write_configuration(const Configuration& config, const TrustedConfiguration
     if (!config.harmonyos.valid()) {
         data.erase("harmonyos");
     }
+    if (config.last_welcome.empty()) {
+        data.erase("last_welcome");
+    }
+    if (config.last_resolved_welcome.empty()) {
+        data.erase("last_resolved_welcome");
+    }
     stream << data;
     if (!stream.good()) {
         LogError << "Failed to serialize configuration" << VAR(target.file_name());

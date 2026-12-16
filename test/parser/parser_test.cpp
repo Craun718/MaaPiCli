@@ -839,6 +839,52 @@ int main()
             "ordered welcome snapshots should serialize exactly");
     }
 
+    auto null_welcome_config_json = json::parse(
+        R"json({
+            "controller": { "name": "default-controller" },
+            "resource": "",
+            "task": [],
+            "last_welcome": null,
+            "last_resolved_welcome": null
+        })json");
+    require(null_welcome_config_json.has_value(), "null welcome config fixture should parse as JSON");
+    auto null_welcome_config = null_welcome_config_json ? Parser::parse_config(*null_welcome_config_json) : std::nullopt;
+    require(
+        null_welcome_config && null_welcome_config->last_welcome.empty() && null_welcome_config->last_resolved_welcome.empty(),
+        "null welcome snapshots should parse as empty");
+
+    auto string_welcome_config_json = json::parse(
+        R"json({
+            "controller": { "name": "default-controller" },
+            "resource": "",
+            "task": [],
+            "last_welcome": "single-welcome",
+            "last_resolved_welcome": "Single welcome"
+        })json");
+    require(string_welcome_config_json.has_value(), "string welcome config fixture should parse as JSON");
+    auto string_welcome_config = string_welcome_config_json ? Parser::parse_config(*string_welcome_config_json) : std::nullopt;
+    require(
+        string_welcome_config
+            && string_welcome_config->last_welcome == std::vector<std::string> { "single-welcome" }
+            && string_welcome_config->last_resolved_welcome == std::vector<std::string> { "Single welcome" },
+        "single-string welcome snapshots should parse as single-element vectors");
+
+    auto legacy_empty_welcome_config_json = json::parse(
+        R"json({
+            "controller": { "name": "default-controller" },
+            "resource": "",
+            "task": [],
+            "last_welcome": [],
+            "last_resolved_welcome": []
+        })json");
+    require(legacy_empty_welcome_config_json.has_value(), "legacy empty welcome config fixture should parse as JSON");
+    auto legacy_empty_welcome_config =
+        legacy_empty_welcome_config_json ? Parser::parse_config(*legacy_empty_welcome_config_json) : std::nullopt;
+    require(
+        legacy_empty_welcome_config && legacy_empty_welcome_config->last_welcome.empty()
+            && legacy_empty_welcome_config->last_resolved_welcome.empty(),
+        "legacy empty welcome arrays should remain readable");
+
     auto linux_config_json = json::parse(
         R"json({
             "controller": { "name": "linux-controller", "type": "linux" },
