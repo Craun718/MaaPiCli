@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "BrowserConfig.h"
+#include "MaaUtils/Encoding.h"
 #include "MaaUtils/Logger.h"
 #include "MaaUtils/Platform.h"
 
@@ -290,7 +291,9 @@ bool validate_browser(const InterfaceData::Controller::BrowserConfig& browser)
                && valid_dimension(browser.height);
     }
     return !browser.url && !browser.headless && !browser.width && !browser.height
-           && (!browser.endpoint || (browser.connection == Connection::Endpoint && is_browser_endpoint(*browser.endpoint)));
+           && (!browser.endpoint || (browser.connection == Connection::Endpoint && is_browser_endpoint(*browser.endpoint)))
+           && (!browser.url_regex || MAA_NS::regex_valid(MAA_NS::to_u16(*browser.url_regex)))
+           && (!browser.title_regex || MAA_NS::regex_valid(MAA_NS::to_u16(*browser.title_regex)));
 }
 
 bool validate_linux_options(const InterfaceData::Controller& controller)
@@ -484,7 +487,7 @@ bool validate_interface(InterfaceData& data)
             }
         }
         if (ctrl.type == InterfaceData::Controller::Type::Browser && ctrl.browser && !validate_browser(*ctrl.browser)) {
-            LogError << "Browser settings do not match the declared connection mode" << VAR(ctrl.name);
+            LogError << "Invalid Browser settings or page filters" << VAR(ctrl.name);
             return false;
         }
         if (!validate_display_options(ctrl)) {

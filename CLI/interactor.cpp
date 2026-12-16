@@ -8,6 +8,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <unordered_set>
 
 #include <boost/regex.hpp>
@@ -491,8 +492,16 @@ void Interactor::print_config()
     case InterfaceData::Controller::Type::Linux: {
         const auto& lnx = config_.configuration().lnx;
         const auto* controller = find_current_controller();
-        const auto& socket = controller && !controller->lnx.wlr_socket_path.empty() ? controller->lnx.wlr_socket_path : lnx.wlr_socket_path;
-        if (controller && needs_wayland_socket(controller->lnx) && !socket.empty()) {
+        std::string_view socket;
+        if (controller && controller->lnx.screencap == "Weston") {
+            if (lnx.weston_socket_path) {
+                socket = *lnx.weston_socket_path;
+            }
+        }
+        else if (controller && needs_wayland_socket(controller->lnx)) {
+            socket = controller->lnx.wlr_socket_path.empty() ? lnx.wlr_socket_path : controller->lnx.wlr_socket_path;
+        }
+        if (!socket.empty()) {
             std::cout << MAA_NS::utf8_to_crt(std::format("\t\t{}\n", MaaPiCliTerminal::sanitize(socket)));
         }
         if (lnx.uinput_screen_width != 0 || lnx.uinput_screen_height != 0) {
@@ -968,17 +977,25 @@ bool Interactor::select_browser_page(MAA_PROJECT_INTERFACE_NS::RuntimeParam::Bro
     };
 
     std::vector<Page> matches;
-    for (MaaSize index = 0; index < MaaToolkitBrowserPageListSize(pages.get()); ++index) {
-        const auto* page = MaaToolkitBrowserPageListAt(pages.get(), index);
-        Page candidate { MaaToolkitBrowserPageGetTargetId(page), MaaToolkitBrowserPageGetTitle(page), MaaToolkitBrowserPageGetUrl(page) };
-        if (candidate.id.empty() || !boost::regex_search(MAA_NS::to_u16(candidate.title), *title_filter)
-            || !boost::regex_search(MAA_NS::to_u16(candidate.url), *url_filter)) {
-            continue;
+    try {
+        for (MaaSize index = 0; index < MaaToolkitBrowserPageListSize(pages.get()); ++index) {
+            const auto* page = MaaToolkitBrowserPageListAt(pages.get(), index);
+            Page candidate { MaaToolkitBrowserPageGetTargetId(page),
+                             MaaToolkitBrowserPageGetTitle(page),
+                             MaaToolkitBrowserPageGetUrl(page) };
+            if (candidate.id.empty() || !boost::regex_search(MAA_NS::to_u16(candidate.title), *title_filter)
+                || !boost::regex_search(MAA_NS::to_u16(candidate.url), *url_filter)) {
+                continue;
+            }
+            if (candidate.id == browser.target_id) {
+                return true;
+            }
+            matches.push_back(std::move(candidate));
         }
-        if (candidate.id == browser.target_id) {
-            return true;
-        }
-        matches.push_back(std::move(candidate));
+    }
+    catch (const std::runtime_error& error) {
+        LogError << "Unable to match browser page filters" << error.what();
+        return false;
     }
     if (matches.empty()) {
         std::cout << "No browser page matches the project's filters.\n";

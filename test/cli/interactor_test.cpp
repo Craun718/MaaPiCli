@@ -455,6 +455,20 @@ void test_linux_capture_methods()
             linux_config && linux_config->screencap == MaaLinuxScreencapMethod_Weston && linux_config->input == MaaLinuxInputMethod_Wlr
                 && linux_config->weston_socket_path == "/run/user/1000/wayland-1",
             "Weston supplies the configured socket and keeps the project's Wlr input method");
+        weston.configuration().lnx.wlr_socket_path = "/run/user/1000/stale-wlr";
+        require(weston.save(root / "weston-user"), "save the Weston socket selection");
+        StreamRedirector streams;
+        Interactor cli(root / "weston-user");
+        if (cli.load(root)) {
+            cli.print_config();
+            const auto summary = streams.output().str();
+            require(
+                summary.find("/run/user/1000/wayland-1") != std::string::npos && summary.find("stale-wlr") == std::string::npos,
+                "the configuration summary shows the active Weston socket");
+        }
+        else {
+            require(false, "load the saved Weston configuration");
+        }
     }
     else {
         require(false, "load the Weston declaration");

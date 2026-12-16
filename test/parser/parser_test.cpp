@@ -94,6 +94,14 @@ int main()
                 "Changing the project endpoint invalidates the saved page selection");
         }
         require(endpoint.has_value(), "Browser accepts a browser-level HTTP endpoint");
+        browser["url_regex"] = "[";
+        require(!Parser::parse_interface(interface), "Invalid Browser URL filters should fail interface validation");
+        browser.erase("url_regex");
+        browser = *json::parse(R"({"connection":"Attach","title_regex":"["})");
+        require(!Parser::parse_interface(interface), "Invalid Browser title filters should fail interface validation");
+        browser["title_regex"] = "^Example";
+        browser["url_regex"] = "";
+        require(Parser::parse_interface(interface).has_value(), "Browser accepts valid and empty page filters");
         interface["controller"][0] =
             *json::parse(R"({"name":"window","type":"Win32","win32":{"deferred_binding":true,"window_regex":""}})");
         require(!Parser::parse_interface(interface), "Deferred binding rejects even an empty initial window filter");
